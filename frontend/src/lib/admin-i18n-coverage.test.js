@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from '@babel/parser'
 import itPack from '../admin-locales/it.js'
 import zhPack from '../admin-locales/zh.ts'
+import ptBRPack from '../admin-locales/pt-BR.js'
 import { COACH_GROUP_COPY, credentialHint, credentialLabel, failureTitle, SETUP_TOKEN_RISK } from './admin-coach-i18n.js'
 import { MODERATION_ACTIONS, MODERATION_REASON_LABELS } from './admin-moderation.ts'
 import { AUDIT_DYNAMIC_SOURCES } from './audit.js'
@@ -52,7 +53,7 @@ function renderedLiterals(node, technicalText, output) {
 }
 
 describe('admin localization coverage', () => {
-  for (const [lang, pack] of Object.entries({ Italian: itPack, Chinese: zhPack })) {
+  for (const [lang, pack] of Object.entries({ Italian: itPack, Chinese: zhPack, 'Brazilian Portuguese': ptBRPack })) {
     it(`has a ${lang} translation with matching placeholders for every literal adminT call`, () => {
       const keys = [...source.matchAll(/adminT\(\s*(['"`])([\s\S]*?)\1/g)].map(match => match[2])
       const missing = [...new Set(keys.filter(key => !(key in pack)))]

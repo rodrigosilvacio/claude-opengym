@@ -17,6 +17,9 @@
 import { LANGS } from './i18n-core.ts'
 
 const KEYS = Object.keys(LANGS)
+// The language a build is made for (VITE_DEFAULT_LANG, the GitHub Pages build): stands in for the
+// server's DEFAULT_LANG until that has been heard, and when no server answers.
+const BUILD_LANG = (import.meta.env || {}).VITE_DEFAULT_LANG || ''
 
 /** A language tag ('pt-BR', 'pt_br', 'de-AT', 'en-US') as one of LANGS' keys, or null. */
 export function matchLocale(tag) {
@@ -36,7 +39,7 @@ export function matchLocale(tag) {
 /** The language a copy that never chose one should be in, or null for a copy that chose. */
 export function autoLang(S, config, navLangs = []) {
   if (!S || S.langAuto !== true) return null
-  return matchLocale(config?.default_lang)
+  return matchLocale(config?.default_lang || BUILD_LANG)
     || (navLangs || []).map(matchLocale).find(Boolean)
     || 'en'
 }
@@ -77,8 +80,8 @@ export function effectiveLang(S, config, navLangs = browserLangs()) {
   let cfg = config
   if (!cfg) {
     const seen = cachedDefaultLang()
-    if (seen === null) return own
-    cfg = { default_lang: seen }
+    if (seen === null && !BUILD_LANG) return own
+    cfg = { default_lang: seen || BUILD_LANG }
   }
   return autoLang(S, cfg, navLangs) || own
 }

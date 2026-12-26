@@ -7,7 +7,7 @@
  * the same header (empty: signed out). It sits in localStorage, where a cookie would have been out
  * of a script's reach; docs/SUPABASE.md says what that means for a github.io address. */
 type Env = Record<string, string | undefined>
-const ENV: Env = (import.meta as unknown as { env?: Env }).env || {}
+const ENV: Env = import.meta.env || {}
 export const SERVER = ENV.VITE_MOBILE === '1' ? '' : String(ENV.VITE_API_URL || '').trim().replace(/\/+$/, '')
 
 const KEY = 'gym_session'

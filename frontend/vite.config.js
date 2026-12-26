@@ -6,6 +6,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { lazyAssets, stampSw } from './scripts/sw-stamp.mjs'
 import { mobileViewport } from './src/lib/viewport-zoom.js'
+import { pageHtml, pageManifest } from './scripts/page-lang.mjs'
 
 const backend = process.env.API_TARGET || 'http://127.0.0.1:3000'
 // The API refuses a state-changing request that a browser sent from anywhere other than its own
@@ -95,6 +96,15 @@ const flavor = {
   }
 }
 
+// The page around the app in the build's own language (scripts/page-lang.mjs).
+let pageLang = '', langDir = ''
+const pageLanguage = {
+  name: 'opengym-page-lang',
+  configResolved(config) { pageLang = config.env.VITE_DEFAULT_LANG || ''; langDir = resolve(config.root, config.build.outDir) },
+  transformIndexHtml: { order: 'pre', handler: html => pageHtml(html, pageLang) },
+  writeBundle() { pageManifest(langDir, pageLang) }
+}
+
 // The version people are asked for in #install-help and on every bug report. Read from
 // package.json so it cannot drift from the release it was built in, and inlined at build
 // time so no runtime fetch is involved.
@@ -111,7 +121,7 @@ export default defineConfig({
   // __SEASON_CLOCK__: the seasonal QA date hook (src/lib/season-clock.js), only in a build made
   // with VITE_SEASON_CLOCK=1 for screenshots. false everywhere else, so the hook is compiled out.
   define: { __APP_VERSION__: JSON.stringify(appVersion), __SEASON_CLOCK__: JSON.stringify(process.env.VITE_SEASON_CLOCK === '1') },
-  plugins: [react(), umami, flavor, swStamp, catalogueMedia],
+  plugins: [react(), umami, flavor, pageLanguage, swStamp, catalogueMedia],
   base: './',
   server: {
     // The Coach's core (payload, validator, prompts, HTTP adapters) lives in ../api/coach/core
