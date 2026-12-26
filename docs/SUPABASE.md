@@ -30,6 +30,7 @@ Navegador ── GitHub Pages (app, imagens dos exercícios)
    ```
 
    Ou pelo workflow **Publicar no Supabase**, com os segredos `SUPABASE_ACCESS_TOKEN` e `SUPABASE_DB_PASSWORD` e a variável `SUPABASE_PROJECT_REF`.
+   Em um projeto que já tem outros apps, `db push` recusa, porque o histórico de migrações é um só. Nesse caso, rode os arquivos de `supabase/migrations/`, em ordem, no SQL Editor, e desmarque a opção do banco no workflow. Tudo fica no schema `opengym`, no bucket `opengym` e em três funções `opengym_*`.
 4. **Endereço da API.** Em `frontend/.env.pages`: `VITE_API_URL=https://<ref>.supabase.co/functions/v1/opengym`.
 5. **Pages.** No GitHub, em Settings > Pages > Source, escolha **GitHub Actions**. O workflow **Publicar no GitHub Pages** faz o resto.
 6. **Crie o seu perfil logo.** O primeiro perfil criado vira o administrador da instância. Depois, se ela for só sua ou da sua equipe, defina o segredo `OPENGYM_INVITE_ONLY=1`.

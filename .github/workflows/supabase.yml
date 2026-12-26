@@ -4,6 +4,11 @@ name: Publicar no Supabase
 
 on:
   workflow_dispatch:
+    inputs:
+      banco:
+        description: Aplicar as migrações (desmarque em um projeto dividido com outros apps)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -28,4 +33,5 @@ jobs:
           node-version: 26
       - run: npx --yes supabase@2 link --project-ref "$REF"
       - run: npx --yes supabase@2 db push
+        if: inputs.banco
       - run: npx --yes supabase@2 functions deploy opengym --use-api --no-verify-jwt --project-ref "$REF"

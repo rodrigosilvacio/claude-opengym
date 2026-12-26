@@ -203,6 +203,12 @@ test('the nightly sweep leaves other jobs of the project alone', async () => {
   assert.deepEqual((await P.pool.query('select jobid::int from cron.job_run_details order by 1')).rows.map(r => r.jobid), [1, 2]);
 });
 
+test('every UPDATE and DELETE has a WHERE: Supabase refuses one without', async () => {
+  const { rows } = await P.pool.query("select proname, prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace where nspname = 'opengym' or proname like 'opengym%'");
+  assert.ok(rows.length >= 5);
+  for (const f of rows) for (const st of f.prosrc.replace(/--.*/g, '').split(';')) if (/^\s*(update|delete)\b/i.test(st)) assert.match(st.replace(/\([^()]*\)/g, ''), /\bwhere\b/i, f.proname + ': ' + st);
+});
+
 test('nobody but the service role reaches the data', async () => {
   for (const who of ['anon', 'authenticated']) {
     const c = await P.pool.connect();
