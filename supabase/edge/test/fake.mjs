@@ -75,7 +75,7 @@ export async function project({ port = 5501 } = {}) {
     const kid = spawn(process.env.DENO || 'deno', ['run', '-A', '--no-prompt', at('../../functions/opengym/index.js')], {
       stdio: ['ignore', env.QUIET === '0' ? 'inherit' : 'ignore', 'inherit'],
       env: {
-        DENO_NO_UPDATE_CHECK: '1', PATH: process.env.PATH, HOME: process.env.HOME, OPENGYM_URL: `http://127.0.0.1:${port}`, SUPABASE_SERVICE_ROLE_KEY: 'service',
+        OPENGYM_PLAIN_ENV: '1', DENO_NO_UPDATE_CHECK: '1', PATH: process.env.PATH, HOME: process.env.HOME, OPENGYM_URL: `http://127.0.0.1:${port}`, SUPABASE_SERVICE_ROLE_KEY: 'service',
         OPENGYM_PORT: String(p), API_PUBLIC_URL: `http://127.0.0.1:${p}/functions/v1/opengym`, ...env,
       },
     });

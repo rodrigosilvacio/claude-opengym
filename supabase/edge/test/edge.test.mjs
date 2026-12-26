@@ -188,6 +188,15 @@ test('the clock is not for strangers, and works through the database alone', asy
   assert.equal(await P.clock(), 1);
 });
 
+test('only secrets with the prefix are ours: the project may hold other apps\' keys', async () => {
+  const C = await P.isolate(8113, { OPENGYM_PLAIN_ENV: '', OPENGYM_API_PUBLIC_URL: A, OPENGYM_DEFAULT_LANG: 'de', ORIGIN: 'https://evil.example', PASSWORD_LOGIN: '0', OPENAI_API_KEY: 'sk-of-another-app' });
+  const r = await fetch(C + '/api/config', { headers: { Origin: ORIGIN, 'X-OpenGym-Session': '' } });
+  const cfg = await r.json();
+  assert.equal(cfg.default_lang, 'de');
+  assert.ok(cfg.password_login ?? cfg.password, JSON.stringify(cfg));
+  assert.equal((await fetch(C + '/api/data', { method: 'OPTIONS', headers: { Origin: ORIGIN, 'Access-Control-Request-Method': 'PUT' } })).headers.get('access-control-allow-origin'), ORIGIN);
+});
+
 test('the nightly sweep leaves other jobs of the project alone', async () => {
   await P.pool.query("insert into cron.job values (1, 'opengym-tick'), (2, 'other'); insert into cron.job_run_details values (1, now() - interval '3 days'), (2, now() - interval '3 days'), (1, now())");
   await P.pool.query('select opengym.housekeeping()');

@@ -73,7 +73,7 @@ fake.listen(0, '127.0.0.1', () => {
   // pdeathsig: a test that kills this process outright takes the function with it.
   const kid = spawn('setpriv', ['--pdeathsig', 'KILL', process.env.DENO, 'run', '-A', '--no-prompt', '%BUNDLE%'], {
     stdio: ['ignore', 'inherit', 'pipe'],
-    env: { ...blank, API_PUBLIC_URL: '', TRUST_PROXY: '', ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', ...process.env, NO_COLOR: '1', DENO_NO_UPDATE_CHECK: '1', HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '',
+    env: { ...blank, OPENGYM_PLAIN_ENV: '1', API_PUBLIC_URL: '', TRUST_PROXY: '', ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', ...process.env, NO_COLOR: '1', DENO_NO_UPDATE_CHECK: '1', HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '',
       OPENGYM_URL: `http://127.0.0.1:${fake.address().port}`, SUPABASE_SERVICE_ROLE_KEY: 'service', OPENGYM_PORT: '0' },
   });
   let port = 0, out = '';

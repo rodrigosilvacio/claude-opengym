@@ -1,5 +1,5 @@
 /* The settings of this instance. Nothing secret goes in here: it is committed and public.
- * Secrets (an OpenAI key, OIDC_CLIENT_SECRET, …) are set on the Supabase project, and any name set
+ * Secrets (OIDC_CLIENT_SECRET, …) are set on the Supabase project as OPENGYM_<NAME>, and any name set
  * there wins over the value below. Every name is documented in docs/SELF_HOSTING.md. */
 export default {
   // Where the app is published. RP_ID is what passkeys are tied to: changing it later makes the

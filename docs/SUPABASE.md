@@ -32,18 +32,18 @@ Navegador ── GitHub Pages (app, imagens dos exercícios)
    Ou pelo workflow **Publicar no Supabase**, com os segredos `SUPABASE_ACCESS_TOKEN` e `SUPABASE_DB_PASSWORD` e a variável `SUPABASE_PROJECT_REF`.
 4. **Endereço da API.** Em `frontend/.env.pages`: `VITE_API_URL=https://<ref>.supabase.co/functions/v1/opengym`.
 5. **Pages.** No GitHub, em Settings > Pages > Source, escolha **GitHub Actions**. O workflow **Publicar no GitHub Pages** faz o resto.
-6. **Crie o seu perfil logo.** O primeiro perfil criado vira o administrador da instância. Depois, se ela for só sua ou da sua equipe, mude `INVITE_ONLY` para `1`.
+6. **Crie o seu perfil logo.** O primeiro perfil criado vira o administrador da instância. Depois, se ela for só sua ou da sua equipe, defina o segredo `OPENGYM_INVITE_ONLY=1`.
 
 ## Configurações
 
-Os valores que não são secretos ficam em `supabase/config.mjs`. Um segredo do projeto (Edge Functions > Secrets) com o mesmo nome vence. Os nomes estão explicados em [SELF_HOSTING.md](SELF_HOSTING.md).
+Os valores que não são secretos ficam em `supabase/config.mjs`. Um segredo do projeto (Edge Functions > Secrets) com o prefixo `OPENGYM_` vence: `OPENGYM_INVITE_ONLY=1`. Segredos sem o prefixo são ignorados, porque valem para o projeto todo e podem ser de outro app. Os nomes estão explicados em [SELF_HOSTING.md](SELF_HOSTING.md).
 
 | Para ligar | Defina como segredo |
 | :-- | :-- |
 | Treinador com IA | nada: configure no app, em Configurações > Admin. A chave é guardada criptografada |
-| Strava | `INTEGRATIONS=webhook,strava`, `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET` |
-| Login por provedor (OIDC) | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`. Endereço de retorno: `<API>/api/oidc/callback` |
-| Só por convite | `INVITE_ONLY=1` |
+| Strava | `OPENGYM_INTEGRATIONS=webhook,strava`, `OPENGYM_STRAVA_CLIENT_ID`, `OPENGYM_STRAVA_CLIENT_SECRET` |
+| Login por provedor (OIDC) | `OPENGYM_OIDC_ISSUER`, `OPENGYM_OIDC_CLIENT_ID`, `OPENGYM_OIDC_CLIENT_SECRET`. Endereço de retorno: `<API>/api/oidc/callback` |
+| Só por convite | `OPENGYM_INVITE_ONLY=1` |
 
 O endereço do servidor MCP é `<API>/mcp`, com um token criado em Configurações > Tokens de API.
 
@@ -59,7 +59,7 @@ O endereço do servidor MCP é `<API>/mcp`, com um token criado em Configuraçõ
 ## Segurança e LGPD
 
 - Peso, medidas, fotos corporais e treinos podem ser dados sobre saúde, que a LGPD trata como sensíveis. Quem abre a instância para outras pessoas é o controlador: defina finalidade, contato e prazo de guarda, e obtenha consentimento.
-- As tabelas ficam fora da API pública do Supabase. As três funções RPC só aceitam a `service_role`, que existe apenas dentro da Edge Function.
+- As tabelas ficam fora da API pública do Supabase. As três funções RPC só aceitam a `service_role`, que existe apenas dentro das Edge Functions. Em um projeto compartilhado, as outras funções dele também têm essa chave: para isolar de verdade, use um projeto só para o openGym.
 - **Sessão no navegador.** O app e a API estão em domínios diferentes, e navegadores bloqueiam cookies de terceiros. Por isso a sessão fica no `localStorage`. Todos os sites em `rodrigosilvacio.github.io` dividem o mesmo `localStorage`: um script malicioso em outro projeto seu nesse endereço conseguiria ler a sessão. Para isolar, use um domínio próprio no Pages (e ajuste `ORIGIN`, `RP_ID` e `BASE_PATH`) antes de criar as contas.
 - Excluir a conta no app apaga os dados do banco e do Storage. Cópias de segurança do Supabase seguem a retenção do seu plano.
 
