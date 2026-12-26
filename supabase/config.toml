@@ -1,0 +1,8 @@
+# For the Supabase CLI (supabase db push, supabase functions deploy). docs/SUPABASE.md
+project_id = "opengym"
+
+[functions.opengym]
+# The server checks sessions, tokens and origins itself (api/server.js); Supabase's own JWT check
+# would refuse the app, which has no Supabase login.
+verify_jwt = false
+entrypoint = "./functions/opengym/index.js"

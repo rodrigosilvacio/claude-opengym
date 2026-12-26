@@ -1,0 +1,54 @@
+# The suites of the project, and the server's own tests against the Supabase build of it.
+name: Testes
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [api, frontend, mcp]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # mcp's tests start the api, and the phone build imports its core.
+      - run: npm ci --ignore-scripts --prefix api && npm ci --ignore-scripts --prefix frontend && npm ci --ignore-scripts --prefix mcp
+      - run: npm test --prefix ${{ matrix.dir }}
+
+  edge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      PG_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --prefix api && npm ci --ignore-scripts --prefix mcp && npm ci --prefix supabase/edge
+      - run: npm install -g deno@2 && echo "DENO=$(command -v deno)" >> "$GITHUB_ENV"
+      - name: The committed bundle is the one the code gives
+        run: node supabase/edge/build.mjs --check
+      - run: node --test supabase/edge/test/edge.test.mjs
+      - run: node supabase/edge/test/upstream.mjs

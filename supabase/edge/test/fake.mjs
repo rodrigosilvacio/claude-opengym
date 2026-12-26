@@ -20,7 +20,7 @@ export async function project({ port = 5501 } = {}) {
   url.pathname = '/' + name;
   const pool = new pg.Pool({ connectionString: url.href, max: 10 });
   await pool.query(`${role('anon')} ${role('authenticated')} ${role('service_role')}
-    create schema cron; create table cron.job_run_details (end_time timestamptz);
+    create schema cron; create table cron.job (jobid bigint, jobname text); create table cron.job_run_details (jobid bigint, end_time timestamptz);
     create function cron.schedule(text, text, text) returns bigint language sql as 'select 1::bigint';
     create schema net; create table net.q (id serial, url text, headers jsonb);
     create function net.http_post(url text, body jsonb, headers jsonb, timeout_milliseconds int) returns bigint language sql as 'insert into net.q(url, headers) values ($1, $3) returning id::bigint';

@@ -123,7 +123,9 @@ end $$;
 create or replace function opengym.housekeeping() returns void language plpgsql security definer set search_path = '' as $$
 begin
   delete from opengym.files where deleted and updated_at < now() - interval '2 days';
-  delete from cron.job_run_details where end_time < now() - interval '1 day';
+  -- Only this app's own runs: the project may have other jobs, and their history is not ours.
+  delete from cron.job_run_details d using cron.job j
+    where d.jobid = j.jobid and j.jobname like 'opengym-%' and d.end_time < now() - interval '1 day';
 end $$;
 revoke all on function opengym.tick() from public, anon, authenticated;
 revoke all on function opengym.housekeeping() from public, anon, authenticated;

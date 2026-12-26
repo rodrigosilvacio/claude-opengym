@@ -188,6 +188,12 @@ test('the clock is not for strangers, and works through the database alone', asy
   assert.equal(await P.clock(), 1);
 });
 
+test('the nightly sweep leaves other jobs of the project alone', async () => {
+  await P.pool.query("insert into cron.job values (1, 'opengym-tick'), (2, 'other'); insert into cron.job_run_details values (1, now() - interval '3 days'), (2, now() - interval '3 days'), (1, now())");
+  await P.pool.query('select opengym.housekeeping()');
+  assert.deepEqual((await P.pool.query('select jobid::int from cron.job_run_details order by 1')).rows.map(r => r.jobid), [1, 2]);
+});
+
 test('nobody but the service role reaches the data', async () => {
   for (const who of ['anon', 'authenticated']) {
     const c = await P.pool.connect();
