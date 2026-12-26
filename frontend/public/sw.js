@@ -10,6 +10,10 @@ const CACHE = 'opengym-rt-__BUILD__'
 // cache, so activate's sweep leaves it alone.
 const DEVICE_CACHE = 'opengym-device'
 const DEVICE_URL = '/opengym-device-id'
+// Where the server is and the session to reach it with, when the app is not served by it (lib/server.ts).
+const SERVER_URL = '/opengym-server'
+// A github.io address is shared by every project of its owner: only openGym's caches are ours to sweep.
+const OURS = /^(open)?gym/i
 
 /* Exercise media (img/, gif/) lives in a cache of its own that outlives builds (#281). It used to
    share the build's cache, so every update swept every animation along with the old bundle, and
@@ -100,7 +104,7 @@ self.addEventListener('activate', e => {
     if (await c.match('index.html')) {
       // DEVICE_CACHE holds this browser's device id (the push re-register below needs it): not a
       // build, so an update never sweeps it.
-      const old = (await caches.keys()).filter(k => k !== CACHE && k !== MEDIA && k !== DEVICE_CACHE)
+      const old = (await caches.keys()).filter(k => k !== CACHE && k !== MEDIA && k !== DEVICE_CACHE && OURS.test(k))
       // A build from before MEDIA existed kept its media in its own cache: move it across first,
       // so the first update to this worker does not cost what the device already had offline.
       await Promise.all(old.map(k => adoptMedia(k).catch(() => {})))
@@ -239,7 +243,8 @@ self.addEventListener('pushsubscriptionchange', e => {
     if (!key) return
     const sub = e.newSubscription || await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
     const deviceId = await caches.open(DEVICE_CACHE).then(c => c.match(DEVICE_URL)).then(r => r ? r.text() : undefined).catch(() => undefined)
-    await fetch('api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON(), deviceId }) }).catch(() => {})
+    const server = await caches.open(DEVICE_CACHE).then(c => c.match(SERVER_URL)).then(r => r ? r.json() : null).catch(() => null)
+    await fetch((server && server.base ? server.base + '/' : '') + 'api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json', ...(server && server.base ? { 'x-opengym-session': server.session } : {}) }, body: JSON.stringify({ subscription: sub.toJSON(), deviceId }) }).catch(() => {})
   })())
 })
 

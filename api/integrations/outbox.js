@@ -32,6 +32,7 @@ export const DONE_MAX = 20_000;
 export const MAX_JOBS = 5_000;
 export const MAX_PER_USER = 200;
 export const FAILED_MAX = 200;
+const CLAIM_MS = 3 * 60_000;
 export const PAYLOAD_MAX = 64 * 1024;
 
 /** How long to wait before attempt `attempt + 1`, after `attempt` failures (1-based). */
@@ -119,12 +120,18 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
     return 'queued';
   }
 
-  /* The edge pass (host.js): only the tick runs it, one at a time across isolates (the tick holds a
-   * lease). The delivery itself holds nothing; its result is applied to the jobs as they are by
-   * then, in a transaction of its own. */
+  /* The edge pass (host.js). Two may be under way at once, in one isolate or in two, so each takes
+   * a job for itself before sending it: CLAIM_MS ahead, saved in a transaction of its own. A pass
+   * that dies while sending leaves the job due again after that. The delivery itself holds nothing;
+   * its result is applied to the jobs as they are by then. */
   async function runEdge() {
     for (let n = 0; n < 20; n++) {
-      const j = st.jobs.filter(x => x.nextAt <= now()).sort((a, b) => a.nextAt - b.nextAt)[0];
+      let j = null;
+      await host.tx(() => {
+        const due = st.jobs.filter(x => x.nextAt <= now()).sort((a, b) => a.nextAt - b.nextAt)[0];
+        j = due ? structuredClone(due) : null;
+        if (due) { due.nextAt = now() + CLAIM_MS; persist(); }
+      });
       if (!j) return;
       let res = null;
       for (const r of rateOf(j)) { const wait = buckets.take(r.key, r); if (wait > 0) res = { defer: wait }; }

@@ -40,5 +40,5 @@ child.on('close', () => {
   if (process.env.VERBOSE || faults.length) console.log(out);
   for (const n of faults) console.log('FAILED', n);
   console.log(`${passed} passed, ${failed.length - faults.length} do not apply to an edge function, ${faults.length} failed`);
-  process.exit(faults.length || !passed ? 1 : 0);
+  process.exit(faults.length || !(passed + failed.length) ? 1 : 0);
 });

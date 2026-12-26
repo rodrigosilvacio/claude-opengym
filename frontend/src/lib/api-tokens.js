@@ -1,5 +1,6 @@
 // Settings → API tokens (docs/API_TOKENS.md): the profile's side of /api/tokens, plus the pure
 // helpers the page renders with. The categories mirror api/tokens.js TOKEN_CATEGORIES.
+import { SERVER } from './server.ts'
 import { api, appBase, remoteAuth } from './api.js'
 import { t } from './i18n.js'
 import { fmtDate } from './format.ts'
@@ -19,7 +20,7 @@ export const revokeToken = id => api('/api/tokens/revoke', { method: 'POST', bod
 /** Where the MCP endpoint is: the server's address plus /mcp (a paired phone's server, else the
  *  address this page is served at). */
 export function mcpAddress(remote = remoteAuth(), loc = typeof location !== 'undefined' ? location : null) {
-  const base = remote?.base || ((loc?.origin || '') + appBase(loc))
+  const base = remote?.base || SERVER || ((loc?.origin || '') + appBase(loc))
   return String(base).replace(/\/+$/, '') + '/mcp'
 }
 

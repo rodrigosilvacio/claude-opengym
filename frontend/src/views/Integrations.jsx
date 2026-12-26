@@ -5,6 +5,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { api, appBase } from '../lib/api.js'
+import { SERVER, leaveFor } from '../lib/server.ts'
 import { DEMO } from '../lib/demo.js'
 import { MOBILE } from '../lib/mobile.js'
 import { fmtAgo } from '../lib/format.ts'
@@ -507,6 +508,7 @@ const STRAVA_ERRORS = {
 // that has the server's session. The phone apps upload through the same connection afterwards.
 function startStrava(card) {
   if (MOBILE) return infoSheet(card, t('Connect Strava once from openGym in a browser, signed in to your server. Your workouts then go up from the server, whichever device you log them on.'), INTEGRATIONS_DOCS + '#strava')
+  if (SERVER) return leaveFor('/api/integrations/oauth/start?provider=strava')
   window.location.assign(appBase().replace(/\/$/, '') + '/api/integrations/oauth/start?provider=strava')
 }
 

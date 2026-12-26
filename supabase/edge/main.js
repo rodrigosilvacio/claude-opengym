@@ -15,6 +15,7 @@ import fs from './fs.js';
 import { handler, makeReq, Res } from './http.js';
 import webpush from 'web-push';
 import path from 'node:path';
+import nodeCrypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import catalogueHashes from '../../api/library/catalogue-hashes.json' with { type: 'text' };
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -173,6 +174,73 @@ async function mcpRequest(request, path) {
   return toResponse(await res.done, false);
 }
 
+/* ---------- sign-ins that leave for another site and come back here ----------
+ * The identity provider and Strava send the browser to this address, where the app's header cannot
+ * come along. The app posts itself to /__go with its session (lib/server.ts). For the length of the
+ * trip the session sits in a cookie of this address; the way back ends with a one-time code, worth
+ * nothing without the verifier in the tab that left, and /__redeem trades it for the session. */
+const secure = /^https:/i.test(API);
+const HOP = secure ? '__Host-gymhop' : 'gymhop';
+const HOP_MS = 10 * 60000, CODE_MS = 2 * 60000;
+const GO = /^\/api\/(oidc|integrations\/oauth)\/start(\?|$)/;
+const BACK = /^\/api\/(oidc|integrations\/oauth)\/callback$/;
+const hops = host.map('hops');
+const s256 = v => nodeCrypto.createHash('sha256').update(v).digest('base64url');
+const hopCookie = (v, age) => `${HOP}=${v}; Path=/; Max-Age=${age}; HttpOnly;${secure ? ' Secure;' : ''} SameSite=Lax`;
+
+async function go(request) {
+  // A form another site posts names that site here; the browser writes it, not the page.
+  if (request.method !== 'POST' || request.headers.get('origin') !== ORIGIN) return plain(403, { error: 'only the app starts this' });
+  const f = new URLSearchParams(String(await bodyOf(request, 20000) || ''));
+  const to = f.get('to') || '', challenge = f.get('challenge') || '', session = f.get('session') || '';
+  if (!GO.test(to) || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_:.%-]{0,600}$/.test(session)) return plain(400, { error: 'bad request' });
+  const headers = new Headers(request.headers);
+  headers.delete('content-type'); headers.delete('content-length');
+  headers.set('cookie', session ? `${COOKIE}=${session}` : '');
+  const r = await api(new Request(API + to, { headers }), to.split('?')[0]);
+  const out = new Response(null, r);
+  out.headers.append('Set-Cookie', hopCookie(`${challenge}.${session}`, HOP_MS / 1000));
+  return out;
+}
+async function back(request, path) {
+  const cookies = request.headers.get('cookie') || '';
+  const m = new RegExp(`(?:^|;\\s*)${HOP}=([A-Za-z0-9_-]{43})\\.([^;]*)`).exec(cookies);
+  if (!m) return api(request, path);
+  const headers = new Headers(request.headers);
+  headers.set('cookie', cookies.split(/;\s*/).filter(c => !/gymsid=|gymhop=/.test(c)).concat(m[2] ? `${COOKIE}=${m[2]}` : []).join('; '));
+  const r = await api(new Request(request.url, { headers }), path);
+  const out = new Headers(r.headers);
+  out.delete('set-cookie');
+  let session = null;
+  for (const c of r.headers.getSetCookie()) {
+    const s = /^(?:__Host-)?gymsid=([^;]*)/.exec(c);
+    if (!s) out.append('Set-Cookie', c); else if (c.startsWith(COOKIE + '=')) session = s[1];
+  }
+  out.append('Set-Cookie', hopCookie('', 0));
+  const to = r.headers.get('location') || '';
+  if (session && to.startsWith(APP + '/')) {
+    const code = nodeCrypto.randomBytes(32).toString('base64url');
+    await transact(() => {
+      for (const [k, e] of hops) if (e.exp < Date.now()) hops.delete(k);
+      hops.set(s256(code), { session, challenge: m[1], exp: Date.now() + CODE_MS });
+    });
+    const u = new URL(to);
+    u.searchParams.set('hop', code);
+    out.set('Location', u.toString());
+  }
+  return new Response(null, { status: r.status, headers: out });
+}
+async function redeem(request) {
+  if (request.method !== 'POST' || request.headers.get('origin') !== ORIGIN) return plain(403, { error: 'only the app does this' });
+  let b = {};
+  try { b = JSON.parse(String(await bodyOf(request, 4000))) || {}; } catch { /* refused below */ }
+  let e = null;
+  if (typeof b.code === 'string') await transact(() => { const k = s256(b.code); e = hops.get(k) || null; hops.delete(k); });
+  const ok = e && e.exp >= Date.now() && typeof b.verifier === 'string' && s256(b.verifier) === e.challenge;
+  const cors = { 'Access-Control-Allow-Origin': ORIGIN, 'Access-Control-Expose-Headers': 'X-OpenGym-Session' };
+  return ok ? plain(200, { ok: true }, { ...cors, 'X-OpenGym-Session': e.session }) : plain(400, { error: 'that sign-in has expired, try again' }, cors);
+}
+
 /* ---------- the clock ---------- */
 async function tick() {
   if (!(await lease(60))) return false;
@@ -214,6 +282,9 @@ export async function handle(request) {
       return plain(200, { ok: await tick() });
     }
     if (path === '/mcp' || path.startsWith('/mcp/')) return await mcpRequest(request, path);
+    if (path === '/__go') return await go(request);
+    if (path === '/__redeem') return await redeem(request);
+    if (BACK.test(path)) return await back(request, path);
     return await api(request, path);
   } catch (e) {
     if (e?.code === 'CONFLICT') return plain(503, { error: 'the server is busy, try again in a moment', code: 'busy' }, { 'Retry-After': '2' });

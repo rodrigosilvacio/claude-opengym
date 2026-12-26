@@ -10,10 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { project } from './fake.mjs';
+import { startMockOidc } from '../../../api/test/mock-oidc.mjs';
 
 const ORIGIN = 'https://rodrigosilvacio.github.io';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let P, A, B, rx, llm, push;
+let P, A, B, rx, llm, push, idp;
 const got = [], asked = [];
 
 before(async () => {
@@ -39,10 +40,11 @@ const ssl = (...a) => execFileSync('openssl', a, { stdio: 'ignore', cwd: dir }),
   });
   await Promise.all([rx, llm, push].map(s => new Promise(r => s.listen(0, '127.0.0.1', r))));
   P = await project();
-  const env = { INTEGRATIONS_ALLOW_LAN: '1', ALLOWED_PRIVATE_IPS: '127.0.0.1', DENO_CERT: dir + '/ca' };
-  [A, B] = await Promise.all([P.isolate(8111, env), P.isolate(8112, env)]);
+  idp = await startMockOidc();
+  const env = { OIDC_ISSUER: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret, OIDC_LABEL: 'Empresa', STRAVA_CLIENT_ID: '77', STRAVA_CLIENT_SECRET: 'x', INTEGRATIONS: 'webhook,strava', INTEGRATIONS_ALLOW_LAN: '1', ALLOWED_PRIVATE_IPS: '127.0.0.1', DENO_CERT: dir + '/ca' };
+  [A, B] = await Promise.all([P.isolate(8111, env), P.isolate(8112, { ...env, API_PUBLIC_URL: 'http://127.0.0.1:8111/functions/v1/opengym' })]);
 });
-after(async () => { rx?.close(); llm?.close(); push?.close(); await P?.stop(); });
+after(async () => { rx?.close(); llm?.close(); push?.close(); await idp?.close(); await P?.stop(); });
 
 /** The app in one browser: keeps its session the way frontend/src/lib/api.js does. */
 const app = (session = '') => {
@@ -138,6 +140,8 @@ test('a webhook is sent once, signed, by whichever isolate is there', async () =
   const cur = (await ana.call(B, 'GET', '/api/data')).body.state, now = Date.now() + 1000;
   const w = { id: 'w1', d: new Date(now).toISOString().slice(0, 10), name: 'Pernas', start: now - 3e6, end: now, prs: [], entries: [{ id: '0001', sets: [{ w: 20, r: 10, done: true }] }] };
   assert.equal((await ana.call(B, 'PUT', '/api/data', { state: { ...cur, workouts: [w] }, baseRev: cur._rev })).status, 200);
+  // Both isolates come for it at once, over and over.
+  for (let i = 0; i < 15; i++) { P.clock({ minute: true }); await sleep(60); }
   for (let i = 0; i < 60 && !got.length; i++) await sleep(100);
   await sleep(500); await P.clock({ minute: true }); await sleep(300);
   assert.equal(got.length, 1, 'once');
@@ -233,6 +237,56 @@ test('the Coach answers through an HTTP provider, from background work, and the 
   assert.match(JSON.stringify(st), /Continue assim\./);
   assert.equal(asked.filter(a => a.url.endsWith('/chat/completions')).length, 1, 'asked once');
   assert.equal(asked.find(a => a.body).headers.authorization, 'Bearer sk-segredo');
+});
+
+/* What the browser does between leaving the app and coming back to it (frontend/src/lib/server.ts). */
+async function trip(to, session, { origin = ORIGIN } = {}) {
+  const verifier = crypto.randomBytes(32).toString('base64url'), jar = new Map();
+  const keep = r => { for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split(/=(.*)/s); if (/Max-Age=0/.test(c)) jar.delete(k); else jar.set(k, v); } };
+  const out = await fetch(A + '/__go', { method: 'POST', redirect: 'manual', headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ to, session, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') }) });
+  keep(out);
+  return { out, jar, verifier, back: async () => {
+    const auth = await fetch(out.headers.get('location'), { redirect: 'manual' });
+    const cb = await fetch(B + '/api/oidc/callback' + new URL(auth.headers.get('location')).search, { redirect: 'manual', headers: { Cookie: [...jar].map(([k, v]) => k + '=' + v).join('; ') } });
+    keep(cb);
+    const loc = new URL(cb.headers.get('location'));
+    const redeem = v => fetch(A + '/__redeem', { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ code: loc.searchParams.get('hop'), verifier: v }) });
+    return { loc, redeem, cb };
+  } };
+}
+test('signing in with an identity provider comes back to the app with a session, for that tab alone', async () => {
+  const t1 = await trip('/api/oidc/start', '');
+  assert.equal(t1.out.status, 302, await t1.out.text());
+  const b1 = await t1.back();
+  assert.equal(b1.loc.origin + b1.loc.pathname, ORIGIN + '/claude-opengym/');
+  assert.equal(b1.loc.searchParams.get('oidc'), 'signed-in', b1.loc.href);
+  assert.equal(t1.jar.size, 0, 'nothing stays behind at this address: ' + [...t1.jar.keys()]);
+  assert.equal((await b1.redeem('x'.repeat(43))).status, 400, 'another tab gets nothing');
+  assert.equal((await b1.redeem(t1.verifier)).status, 400, 'and a try uses the code up');
+  const t2 = await trip('/api/oidc/start', ''), b2 = await t2.back(), r = await b2.redeem(t2.verifier);
+  assert.equal(r.status, 200);
+  const me = app(r.headers.get('x-opengym-session'));
+  assert.equal((await me.call(B, 'GET', '/api/me')).status, 200);
+  assert.equal((await b2.redeem(t2.verifier)).status, 400, 'once');
+});
+test('linking the provider to a profile keeps the profile, and another site cannot start it', async () => {
+  idp.next = { ...idp.next, sub: 'user-ana', email: 'x@example.com' };
+  const l = await ana.call(A, 'POST', '/api/oidc/link', { current: 'uma senha bem comprida' });
+  assert.equal(l.status, 200, JSON.stringify(l.body));
+  assert.equal((await trip(l.body.url, ana.session, { origin: 'https://evil.example' })).out.status, 403);
+  assert.equal((await trip('/api/me', ana.session)).out.status, 400, 'only the sign-ins');
+  const t = await trip(l.body.url, ana.session), b = await t.back();
+  assert.equal(b.loc.searchParams.get('oidc'), 'linked', b.loc.href);
+  assert.match(b.loc.hash, /settings\/account/);
+  const r = await b.redeem(t.verifier);
+  assert.equal(r.status, 200);
+  ana.session = r.headers.get('x-opengym-session');
+  assert.match(JSON.stringify((await ana.call(B, 'GET', '/api/me')).body), /Ana/);
+});
+test('Strava is left for with the session of the app', async () => {
+  const t = await trip('/api/integrations/oauth/start?provider=strava', ana.session), to = new URL(t.out.headers.get('location'));
+  assert.equal(to.hostname, 'www.strava.com', to.href);
+  assert.match(to.searchParams.get('redirect_uri'), /\/functions\/v1\/opengym\/api\/integrations\/oauth\/callback$/);
 });
 
 test('a calendar address names the API, not the app\'s site', async () => {

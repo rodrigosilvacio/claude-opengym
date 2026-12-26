@@ -3,6 +3,7 @@
 // — or the link in the code's QR, opened on the other device — redeems a code. The rules are the
 // server's (api/passkeys-store.js, api/device-link.js and the passkeys block in api/server.js):
 // what needs proof, the last way in, how long a code lives. This only words them.
+import { SERVER } from '../lib/server.ts'
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
@@ -286,6 +287,8 @@ export function PairSheet({ close }) {
       <div className="muted small" style={{ marginBottom: 14 }}>
         {t('On the openGym app, choose “Connect to my server”, then enter this address and the code below. It expires in 5 minutes.')}
       </div>
+      {/* The server is not at the address this page is at (lib/server.ts), so it is spelled out. */}
+      {SERVER && <div className="card as-addr" dir="ltr" style={{ textAlign: 'center', marginBottom: 10 }}><code>{SERVER}</code></div>}
       {/* Read out or typed character by character: left to right in every language. */}
       <div className="card" dir="ltr" style={{ textAlign: 'center', fontSize: '1.875rem', fontWeight: 700, letterSpacing: '.16em', padding: '18px 0' }}>{pair.code}</div>
     </>}

@@ -2,6 +2,7 @@
 import { t } from './i18n-core.ts'
 import { MOBILE } from './mobile.js'
 import { appBase } from './app-base.js'
+import { SERVER, sessionHeaders, takeSession } from './server.ts'
 import { nativeFetch, inAndroidApp } from './capacitor-fetch.js'
 
 export const IS_APPLE = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)
@@ -31,7 +32,9 @@ export function setAccessHeaders(h, origin) { accessHeaders = Object.assign({}, 
 export const accessHeadersActive = () => !!accessOrigin && Object.keys(accessHeaders).length > 0
 const originOf = base => { try { return new URL(base).origin } catch { return '' } }
 const accessFor = base => (base && accessOrigin && originOf(base) === accessOrigin ? accessHeaders : {})
-const remoteHeaders = () => Object.assign({}, accessFor(remoteBase), remoteToken ? { Authorization: 'Bearer ' + remoteToken } : {})
+const remoteHeaders = () => Object.assign({}, accessFor(remoteBase), remoteToken ? { Authorization: 'Bearer ' + remoteToken } : {}, remoteBase ? {} : sessionHeaders())
+// Where an unpaired app finds the API: beside itself, or the server the build names (lib/server.ts).
+const ownBase = () => SERVER || appBase().replace(/\/$/, '')
 // The paired server and what a request to it carries (the token, an Access service token for that
 // origin), for the phone's background check (lib/nudge-check.js), which runs with no WebView and
 // so has to be handed them. null when this is not a paired phone.
@@ -69,7 +72,7 @@ export async function api(path, opts) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, init.headers, remoteHeaders())
   // A paired phone has an absolute base of its own; everyone else is relative to where the app
   // is served, so a subpath deployment reaches its own API instead of the proxy's root.
-  const url = remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path
+  const url = (remoteBase || ownBase()) + path
   const ms = timeout != null ? timeout : (init.method || 'GET').toUpperCase() === 'GET' ? TIMEOUT_GET_MS : TIMEOUT_MS
   return request(url, Object.assign({}, init, { headers }), ms)
 }
@@ -144,6 +147,7 @@ export function cfAccessRefusal(r, body) {
 
 async function exchange(url, init) {
   const r = await transport(url, init)
+  if (!remoteBase) takeSession(k => r.headers.get(k))
   let data
   let parsed = true
   try { data = await r.json() } catch { parsed = false }
@@ -164,6 +168,13 @@ async function exchange(url, init) {
 // every "left" to https://localhost/api/activity. The api() call beside it reaches the server.
 export function beacon(path, body) {
   if (MOBILE) return false
+  // Another site's server gets no cookie from a beacon; a kept-alive request can carry the session.
+  if (SERVER) {
+    try {
+      fetch(SERVER + path, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', ...sessionHeaders() }, body: JSON.stringify(body) }).catch(() => {})
+      return true
+    } catch { return false }
+  }
   try {
     if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
     return !!navigator.sendBeacon(appBase().replace(/\/$/, '') + path, new Blob([JSON.stringify(body)], { type: 'application/json' }))
@@ -175,7 +186,7 @@ export function beacon(path, body) {
    base api() uses and carry the paired phone's Bearer token the same way (the server's CORS
    answer allows it for GET and PUT); both refuse to run on a phone without a server, like api(). */
 
-const mediaUrl = path => (remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path)
+const mediaUrl = path => (remoteBase || ownBase()) + path
 const mediaHeaders = remoteHeaders
 const notPaired = () => failure(t('This phone is not connected to a server.'), 'not-paired', 0)
 const timedOut = () => failure(t('The server did not answer in time.'), 'timeout')
@@ -206,6 +217,7 @@ export async function apiBlob(path, { expectSize, idleMs = 30000, fetchImpl = gl
   arm()
   try {
     const r = await orStall(fetchImpl(mediaUrl(path), { headers: mediaHeaders(), cache: 'no-store', ...(ctl ? { signal: ctl.signal } : {}) }))
+    if (!remoteBase) takeSession(k => r.headers?.get?.(k))
     if (!r.ok) {
       let body = null
       try { body = await r.json() } catch { /* not JSON: a proxy's page */ }
@@ -260,6 +272,7 @@ export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = 
     xhr.onprogress = arm
     xhr.onload = () => {
       clearTimeout(timer)
+      if (!remoteBase) takeSession(k => xhr.getResponseHeader?.(k))
       let body = null
       try { body = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
       if (body && typeof body !== 'object') body = null

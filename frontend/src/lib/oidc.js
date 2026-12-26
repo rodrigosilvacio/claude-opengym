@@ -3,6 +3,7 @@
 // put in the address bar on the way back. The phone app's own flow is in lib/oidc-app.js.
 import { t } from './i18n-core.ts'
 import { appBase } from './app-base.js'
+import { SERVER, leaveFor } from './server.ts'
 
 export const oidcOn = config => !!config?.oidc
 export const oidcOnly = config => !!config?.oidc?.only
@@ -13,6 +14,7 @@ export const startUrl = (mode = 'web') => appBase() + 'api/oidc/start' + (mode =
 
 /** Leaves for the provider. `mode`: 'web', 'reauth' (confirm it is you), or a link URL from the server. */
 export function startWebSignIn(mode = 'web', go = url => window.location.assign(url)) {
+  if (SERVER) return leaveFor(mode.startsWith('/api/') ? mode : '/' + startUrl(mode).slice(appBase().length))
   go(mode.startsWith('/api/') ? appBase() + mode.slice(1) : startUrl(mode))
 }
 
