@@ -41,6 +41,8 @@ const r = await build({
   entryPoints: [path.join(here, 'main.js')], bundle: true, format: 'esm', platform: 'neutral', target: 'es2023',
   mainFields: ['module', 'main'], conditions: ['node', 'import', 'default'], minifySyntax: true, minifyWhitespace: true, keepNames: false,
   nodePaths: [path.join(root, 'api/node_modules'), path.join(root, 'mcp/node_modules')],
+  // Supabase may load the bundle from an address; the server's own paths expect a file.
+  define: { 'import.meta.url': '"file:///opengym/api/server.js"' },
   inject: [path.join(here, 'inject.js')], plugins: [plugin], write: false, legalComments: 'none', absWorkingDir: root,
   banner: { js: '// Built from api/, mcp/ and supabase/ by supabase/edge/build.mjs. AGPL-3.0-or-later. Do not edit.\n' + required.map(n => `import __node_${n} from 'node:${n}';`).join('\n') }, logLevel: 'warning',
 });

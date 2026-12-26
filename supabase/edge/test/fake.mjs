@@ -34,6 +34,8 @@ export async function project({ port = 5501 } = {}) {
     for await (const c of req) parts.push(c);
     const body = Buffer.concat(parts), path = new URL(req.url, 'http://x').pathname;
     const send = (s, v) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(typeof v === 'string' ? v : JSON.stringify(v)); };
+    // The bundle comes from an address, not a file: that is how a Supabase loader imports it.
+    if (path === '/bundle/index.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return fs.createReadStream(at('../../functions/opengym/index.js')).pipe(res); }
     if (req.headers.apikey !== 'service') return send(401, { message: 'no key' });
     const rpc = /^\/rest\/v1\/rpc\/(opengym_\w+)$/.exec(path);
     if (rpc) {
@@ -72,7 +74,7 @@ export async function project({ port = 5501 } = {}) {
   const kids = [];
   /** One isolate of the function on port `p`; once it answers, its address. */
   async function isolate(p, env = {}) {
-    const kid = spawn(process.env.DENO || 'deno', ['run', '-A', '--no-prompt', at('../../functions/opengym/index.js')], {
+    const kid = spawn(process.env.DENO || 'deno', ['run', '-A', '--no-prompt', `http://127.0.0.1:${port}/bundle/index.js?${name}`], {
       stdio: ['ignore', env.QUIET === '0' ? 'inherit' : 'ignore', 'inherit'],
       env: {
         OPENGYM_PLAIN_ENV: '1', DENO_NO_UPDATE_CHECK: '1', PATH: process.env.PATH, HOME: process.env.HOME, OPENGYM_URL: `http://127.0.0.1:${port}`, SUPABASE_SERVICE_ROLE_KEY: 'service',
