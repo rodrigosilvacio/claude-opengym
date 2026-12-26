@@ -19,6 +19,7 @@
  * The OAuth kind (Strava, PR #478, next) adds authorizeUrl(uid, state) and callback(query) for a
  * GET /api/integrations/oauth/callback route, and refresh(reveal) for an expired token; the
  * store, the sealing, the outbox and the log are already the ones it will use. */
+import { host } from '../host.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createStore } from './store.js';
@@ -84,13 +85,13 @@ export function createIntegrations({ dataDir, secret, env = process.env, now = D
   // was renewed), and read the connection's own settings.
   const extras = (uid, rec) => ({
     info: { ...rec.info },
-    reseal: map => store.update(uid, rec.id, r => { for (const [k, v] of Object.entries(map)) r.secrets[k] = store.seal(uid, rec.id, k, v); }),
+    reseal: map => host.tx(() => store.update(uid, rec.id, r => { for (const [k, v] of Object.entries(map)) r.secrets[k] = store.seal(uid, rec.id, k, v); })),
   });
 
   // The OAuth `state`: who asked, for which provider, until when, signed with a key of its own.
   // A nonce is taken once, so a callback link cannot be replayed.
   const stateKey = secret && String(secret).length >= 16 ? crypto.createHmac('sha256', String(secret)).update('opengym-oauth-state v1').digest() : null;
-  const usedNonces = new Map();
+  const usedNonces = host.map('integration-nonces');
   const signState = o => { const b = Buffer.from(JSON.stringify(o)).toString('base64url'); return b + '.' + crypto.createHmac('sha256', stateKey).update(b).digest('base64url'); };
   const readState = st => {
     if (!stateKey || typeof st !== 'string' || st.length > 600) return null;
@@ -242,7 +243,7 @@ export function createIntegrations({ dataDir, secret, env = process.env, now = D
       userLimit(uid, 'act');
       const n = outbox.retry(uid, id);
       store.update(uid, id, r => { if (r.status === 'attention') { r.status = 'ok'; r.failures = 0; } });
-      await outbox.run();
+      if (!host.edge) await outbox.run();   // edge: the next tick sends them, seconds from now
       return { requeued: n, connection: view(uid, store.get(uid, id)) };
     },
 

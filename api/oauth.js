@@ -177,6 +177,7 @@ export function cimdClient(id, doc) {
   return { ok: true, client: { id, name, redirects: uris, grants, cimd: true } };
 }
 
+import { host } from './host.js';
 const cimdCache = new Map();
 const CIMD_TTL_MS = 3600000;
 /**
@@ -196,9 +197,20 @@ export async function resolveCimd(id, { fetchDoc, lookup, now = Date.now() } = {
   cimdCache.set(id, { r, at: now });
   return r;
 }
+async function readCapped(r, max) {
+  const parts = []; let size = 0;
+  for await (const d of r.body) { size += d.length; if (size > max) throw new Error('larger than 5 KB'); parts.push(d); }
+  return Buffer.concat(parts).toString('utf8');
+}
 export const _clearCimdCache = () => cimdCache.clear();
 
-function getJson(url, lookup) {
+async function getJson(url, lookup) {
+  if (host.edge) {
+    const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'openGym' }, redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    if (r.status !== 200) throw new Error('HTTP ' + r.status);
+    const text = await readCapped(r, 5120);
+    try { return JSON.parse(text); } catch { throw new Error('not JSON'); }
+  }
   return new Promise((resolve, reject) => {
     const req = https.get(url, { headers: { Accept: 'application/json', 'User-Agent': 'openGym' }, timeout: 5000, ...(lookup ? { lookup } : {}) }, res => {
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }

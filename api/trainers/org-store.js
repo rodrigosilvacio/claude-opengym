@@ -20,6 +20,7 @@
  * A grant is 'pending' until the trainer confirms it, then 'active', then 'ended' (by either
  * side). Pausing is never stored: a grant whose trainer left the gym, or whose gym is disabled,
  * simply fails the check in permissions.js, and comes back if the trainer is re-added. */
+import { host } from '../host.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { atomicWrite } from '../durable.js';
@@ -54,6 +55,7 @@ const hashCode = norm => crypto.createHash('sha256').update('trainer-code:' + no
 
 export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) {
   let org = load();
+  if (file) host.onReload(file, () => { org = load(); });
   const LEAD = leadModeOf(leadMode);
 
   function load() {

@@ -21,6 +21,7 @@
  * are injectable so the tests can walk the clock. */
 import fs from 'node:fs';
 import { atomicWrite } from '../durable.js';
+import { host } from '../host.js';
 
 export const MAX_ATTEMPTS = 8;
 export const BASE_MS = 30_000;
@@ -64,7 +65,9 @@ export function createBuckets({ now = Date.now, maxKeys = 5000 } = {}) {
 const okKey = k => typeof k === 'string' && k.length > 0 && k.length <= 200;
 
 export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () => {}, now = Date.now, random = Math.random, concurrency = 2 }) {
-  let st = { jobs: [], done: {}, failed: [] };
+  let st;
+  function open() {
+  st = { jobs: [], done: {}, failed: [] };
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (d && typeof d === 'object') {
@@ -76,6 +79,9 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
   // A job that was being sent when the process stopped is due again: at-least-once, and the
   // receiver gets the same delivery id to tell (docs/INTEGRATIONS.md).
   for (const j of st.jobs) delete j.running;
+  }
+  open();
+  host.onReload(file, open);
 
   const buckets = createBuckets({ now });
   let timer = null, kick = null, running = false, poke = null; // poke: wakes a pass that waits on a slow job
@@ -113,6 +119,20 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
     return 'queued';
   }
 
+  /* The edge pass (host.js): only the tick runs it, one at a time across isolates (the tick holds a
+   * lease). The delivery itself holds nothing; its result is applied to the jobs as they are by
+   * then, in a transaction of its own. */
+  async function runEdge() {
+    for (let n = 0; n < 20; n++) {
+      const j = st.jobs.filter(x => x.nextAt <= now()).sort((a, b) => a.nextAt - b.nextAt)[0];
+      if (!j) return;
+      let res = null;
+      for (const r of rateOf(j)) { const wait = buckets.take(r.key, r); if (wait > 0) res = { defer: wait }; }
+      if (!res) { try { res = await deliver(j); } catch (e) { res = { ok: false, retry: true, msg: e?.message || 'delivery failed' }; } }
+      await host.tx(() => { const cur = st.jobs.find(x => x.id === j.id); if (cur) { settleJob(cur, res); persist(); } });
+    }
+  }
+
   async function runOne(j) {
     // Rate limits first: no token is a wait, not a failure.
     for (const r of rateOf(j)) {
@@ -125,6 +145,9 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
     catch (e) { res = { ok: false, retry: true, msg: e?.message || 'delivery failed' }; }
     delete j.running;
     if (!st.jobs.includes(j)) return;                  // dropped meanwhile (disconnected)
+    settleJob(j, res);
+  }
+  function settleJob(j, res) {
     // Not now, and not a failure either (a paused connection): later, without spending an attempt.
     if (res?.defer) { j.nextAt = now() + res.defer; return; }
     j.attempts += 1;
@@ -179,7 +202,9 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
   return {
     enqueue,
     run,
-    start(everyMs = 5000) { if (!timer) { timer = setInterval(run, everyMs); timer.unref?.(); } soon(); },
+    start(everyMs = 5000) {
+      if (host.edge) { host.every(1000, () => { host.after(runEdge); }); host.wakeAt(() => Math.min(Infinity, ...st.jobs.map(j => j.nextAt))); return; }
+      if (!timer) { timer = setInterval(run, everyMs); timer.unref?.(); } soon(); },
     stop() { clearInterval(timer); clearTimeout(kick); timer = null; kick = null; },
     /** The connection's failed jobs, queued again from attempt 0. Answers how many. */
     retry(uid, conn) {

@@ -10,6 +10,7 @@
  *
  * A file the size of a few thousand items is read once and kept in memory; every write goes
  * through durable.js, so a host reset never leaves half a library. */
+import { host } from '../host.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -49,11 +50,19 @@ export function createLibraryStore({ dir, now = Date.now, catalogue = loadCatalo
       try { return JSON.parse(fs.readFileSync(file + '.bak', 'utf8')); } catch { return empty(); }
     }
   }
-  let doc = readJson(itemsFile, () => ({ v: 1, items: [] }));
+  let doc, block;
+  const byId = new Map();
+  function open() {
+  doc = readJson(itemsFile, () => ({ v: 1, items: [] }));
   if (!Array.isArray(doc.items)) doc = { v: 1, items: [] };
-  let block = readJson(blockFile, () => ({ v: 1, hashes: {} }));
+  block = readJson(blockFile, () => ({ v: 1, hashes: {} }));
   if (!block.hashes || typeof block.hashes !== 'object') block = { v: 1, hashes: {} };
-  const byId = new Map(doc.items.map(i => [i.id, i]));
+  byId.clear();
+  for (const i of doc.items) byId.set(i.id, i);
+  }
+  open();
+  host.onReload(itemsFile, open);
+  host.onReload(blockFile, open);
 
   function save() {
     ensure(dir);
@@ -65,6 +74,8 @@ export function createLibraryStore({ dir, now = Date.now, catalogue = loadCatalo
 
   // The shared folder's files, from one readdir, kept current by every write.
   const files = new Map();   // hash -> { ext, size }
+  const list = () => {
+  files.clear();
   try {
     for (const d of fs.readdirSync(mediaDir, { withFileTypes: true })) {
       const m = FILE_RE.exec(d.name);
@@ -72,6 +83,9 @@ export function createLibraryStore({ dir, now = Date.now, catalogue = loadCatalo
       try { const size = fs.statSync(path.join(mediaDir, d.name)).size; if (size) files.set(m[1], { ext: m[2], size }); } catch { /* raced */ }
     }
   } catch { /* nothing shared yet */ }
+  };
+  list();
+  host.onReload(mediaDir + '/', list);
 
   const pathOf = (hash, ext) => path.join(mediaDir, `${hash}.${ext}`);
 

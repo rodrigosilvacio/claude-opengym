@@ -23,6 +23,7 @@
  * - The directory is the access check. Nothing here takes a uid from a request; every lookup
  *   is in the caller's own folder, so there is no way to learn whether someone else has a file.
  */
+import { host } from './host.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -451,6 +452,7 @@ export function createMediaStore({ dir, limits, now = Date.now, readState = () =
   const maxCap = Math.max(capOf('image'), capOf('gif'), capOf('video'), capOf('audio'));
   const users = new Map();          // safe uid -> { dir, bytes, count, reserved, inflight, hashes }
   const orphansLogged = new Set();
+  host.onReload(dir + '/', () => users.clear());
 
   // The same sanitising as server.js stateFile(). An id that sanitises to nothing would name
   // uploads/ itself, and removeUser() would then delete everybody's files.

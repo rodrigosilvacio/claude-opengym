@@ -15,6 +15,7 @@
  *     log: [{ at, ev, ok, status, ms, msg }]   // the newest LOG_MAX, newest last
  *   } */
 import fs from 'node:fs';
+import { host } from '../host.js';
 import path from 'node:path';
 import { atomicWrite } from '../durable.js';
 import { seal, open } from './crypto.js';
@@ -77,6 +78,8 @@ export function createStore({ dir, key, now = Date.now }) {
   fs.mkdirSync(dir, { recursive: true });
   const fileOf = uid => path.join(dir, 'u-' + safeUid(uid) + '.json');
   const cache = new Map();   // uid -> [records]; a profile without a file is []
+
+  host.onReload(dir + '/u-', () => cache.clear());
 
   function load(uid) {
     if (cache.has(uid)) return cache.get(uid);

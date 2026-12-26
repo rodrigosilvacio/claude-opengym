@@ -51,6 +51,8 @@ export function createMcpHandler({
   publicOrigin = (process.env.ORIGIN || '').replace(/\/+$/, ''),
   // Under a subpath deployment the documents live below the prefix too (BASE_PATH, docs/MCP_REMOTE.md).
   basePath = String(process.env.BASE_PATH || '').replace(/\/+$/, ''),
+  // Answers one request without node's own server (supabase/edge/main.js). (server, req, res, body)
+  respond = null,
 } = {}) {
   const base = String(apiUrl).replace(/\/+$/, '')
   // One cached profile per token (by its hash), so a conversation of tool calls reads the
@@ -149,6 +151,12 @@ export function createMcpHandler({
         return withProfile(remote.snapshot(), fn)
       },
     })
+    if (respond) {
+      try { await respond(server, req, res, body) }
+      catch (e) { console.error('[opengym-mcp] request failed:', e?.message || e); if (!res.headersSent) rpcError(res, 500, 'internal error') }
+      finally { server.close().catch(() => {}) }
+      return
+    }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}) })
     try {

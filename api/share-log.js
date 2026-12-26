@@ -3,6 +3,7 @@
  * touches it. Entries are only ever appended; the one exception is a look, which is folded into
  * that day's line per person and category ("Marco looked at your workouts on 5 Nov", design 6.3),
  * so a dashboard that polls does not write a thousand lines. Only the member reads it. */
+import { host } from './host.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -16,6 +17,7 @@ const INBOX_DAYS = 365;
 export function createShareLog({ dir, maxEntries = 5000, keepDays = 365, undoDays = 30, now = Date.now } = {}) {
   const file = uid => path.join(dir, safe(uid) + '.json');
   const cache = new Map();
+  if (dir) host.onReload(dir + '/', () => cache.clear());
 
   function read(uid) {
     if (cache.has(uid)) return cache.get(uid);

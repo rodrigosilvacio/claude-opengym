@@ -29,13 +29,15 @@
  *
  * `now` is injectable so the tests can walk the clock instead of sleeping. */
 
+import { host } from './host.js';
+
 const MINUTE = 60000;
 
 // `rank(entry)` says what a key has to lose: the lowest is evicted first, the least recently used
 // among equals. 0 is as low as it goes, so the scan stops at the first. `keep(key)` is never
 // evicted; it is asked only of a key that would otherwise be the one, because it may be slow.
-function boundedMap(maxKeys, rank, keep = () => false) {
-  const m = new Map();
+function boundedMap(maxKeys, rank, keep = () => false, name = null) {
+  const m = name ? host.map('limit-' + name, { loose: true }) : new Map();
   return {
     get: k => m.get(k),
     // Re-inserted on every touch, so iteration order is least recently used first.
@@ -58,11 +60,11 @@ function boundedMap(maxKeys, rank, keep = () => false) {
   };
 }
 
-export function createBackoff({ free = 5, baseMs = MINUTE, maxMs = 60 * MINUTE, forgetMs = 24 * 60 * MINUTE, maxKeys = 10000, keep = () => false, now = Date.now } = {}) {
+export function createBackoff({ free = 5, baseMs = MINUTE, maxMs = 60 * MINUTE, forgetMs = 24 * 60 * MINUTE, maxKeys = 10000, keep = () => false, now = Date.now, name = null } = {}) {
   const locked = e => e.until > now();
   // Unlocked keys by their count, then locked ones: a flood of keys with one failure each only
   // ever pushes out its own kind.
-  const map = boundedMap(maxKeys, e => (locked(e) ? 1e9 : 0) + Math.max(0, e.n - 1), keep);
+  const map = boundedMap(maxKeys, e => (locked(e) ? 1e9 : 0) + Math.max(0, e.n - 1), keep, name);
   const fresh = e => e && now() - Math.max(e.last, e.until) <= forgetMs;
   // `calm` is the pause the key had before attempts still in flight pushed it over `free`: what
   // it goes back to once they are all taken back, whichever order they settle in. A real failure
@@ -124,9 +126,9 @@ export function createBackoff({ free = 5, baseMs = MINUTE, maxMs = 60 * MINUTE, 
   };
 }
 
-export function createWindow({ max = 60, windowMs = MINUTE, maxKeys = 10000, now = Date.now } = {}) {
+export function createWindow({ max = 60, windowMs = MINUTE, maxKeys = 10000, now = Date.now, name = null } = {}) {
   const over = e => e.count > max && now() - e.start < windowMs;
-  const map = boundedMap(maxKeys, e => (over(e) ? 1 : 0));
+  const map = boundedMap(maxKeys, e => (over(e) ? 1 : 0), undefined, name);
   return {
     /** Counts this request. Returns 0 when it is within budget, else seconds to wait. */
     take(key) {

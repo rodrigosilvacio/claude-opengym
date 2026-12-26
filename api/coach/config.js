@@ -24,6 +24,7 @@
    with its allowlist. An API key is the other shape: metered, issued for exactly this kind of
    use, and shared by every profile on the instance under the daily caps. */
 import crypto from 'node:crypto';
+import { host } from '../host.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HTTP_PROVIDERS, baseUrlFor } from './core/providers.js';
@@ -185,6 +186,7 @@ export function decrypt(blob) {
 /* ---------- load / save ---------- */
 
 let cache = null;
+host.onReload(FILE, () => { cache = null; });
 function atomicWrite(file, content, mode) {
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, content, mode ? { mode } : undefined);

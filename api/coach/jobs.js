@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { host } from '../host.js';
 import * as cfgStore from './config.js';
 import { adapterFor } from './adapters/index.js';
 import * as payloadLib from './core/payload.js';
@@ -203,7 +204,8 @@ export function clampMessage(text) {
  */
 export function enqueue(uid, opts) {
   if (!cfgStore.isEnabled() || !cfgStore.isConnected()) throw new CoachError('off', 'the Coach is not set up on this instance');
-  if (inflight.has(uid)) throw new CoachError('busy', 'the Coach is already thinking about your training');
+  // Edge: the job may be running in another isolate; its record says so (recoverOnBoot ends stale ones).
+  if (inflight.has(uid) || (host.edge && readUser(uid).current)) throw new CoachError('busy', 'the Coach is already thinking about your training');
 
   const S = readState(uid);
   // Consent is enforced here, server-side, not by the screen that collects it: a UI-only gate
@@ -264,14 +266,14 @@ export function enqueue(uid, opts) {
   };
   // The write comes first: if it throws, nothing is left held for a job that was never queued.
   patchUser(uid, { current: { id: job.id, kind: job.kind, state: 'queued', startedAt: job.startedAt } });
-  inflight.add(uid);
+  if (!host.edge) inflight.add(uid);
   // Counted at enqueue, not at completion: the cap exists to bound what one profile can spend
   // of the owner's provider account, and queueing twenty jobs spends it whether or not the
   // twentieth ever finishes.
   bumpDaily(uid);
   bumpInstanceDaily();
-  queue.push(job);
-  pump();
+  if (host.edge) host.after(() => execute(job).catch(async e => { console.error('coach job crashed', job.id, e); await finish(job, { outcome: 'failed', errorClass: 'internal' }); }));
+  else { queue.push(job); pump(); }
   return { id: job.id };
 }
 
@@ -295,7 +297,8 @@ export function whyUnusable(errors) {
   return errors.slice(0, 3).map(e => String(e).replace(/"[^"]*"/g, '"…"')).join('; ').slice(0, 300);
 }
 
-function finish(job, result) {
+const finish = (job, result) => host.tx(() => finishNow(job, result));
+function finishNow(job, result) {
   // One short line for the person, one detailed line for whoever runs the box. The class is
   // what the app translates; `message` is the same thing in words, for a client that does not
   // know the class yet and for the admin card. `detail` is the provider's own (redacted by the
@@ -314,6 +317,9 @@ function finish(job, result) {
   // job still ran and still spent, which is why the instance log above keeps its line.
   if ((forgetSeq.get(job.uid) || 0) !== job.forgetSeq) return;
   const rec = readUser(job.uid);
+  // Edge: `forgetSeq` lives in one isolate, the record in all of them. No record of this job any
+  // more means it was forgotten (or given up on) meanwhile.
+  if (host.edge && rec.current?.id !== job.id) return;
   const history = [...(rec.history || []), {
     id: job.id, kind: job.kind, trigger: job.trigger, outcome: result.outcome,
     errorClass: result.errorClass || null, at: Date.now(),
@@ -563,6 +569,8 @@ export function recoverOnBoot() {
       const uid = f.replace(/\.json$/, '');
       const rec = readUser(uid);
       if (!rec.current) continue;
+      // Edge: every isolate boots while others work. Past the longest an isolate lives, it is gone.
+      if (host.edge && Date.now() - rec.current.startedAt < 7 * 60000) continue;
       writeUser(uid, {
         ...rec, current: null,
         history: [...(rec.history || []), { id: rec.current.id, kind: rec.current.kind, outcome: 'failed', errorClass: 'restart', at: Date.now() }].slice(-HISTORY_MAX)

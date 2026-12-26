@@ -35,6 +35,7 @@ import {
   createWatchCode, takeWatchCode, dropWatchCodes, createWatchLink, findWatchLink, touchWatchLink, listWatchLinks,
   dropWatchLinks, boxOf, putSnapshot, pushEvents, queuedEvents, ackEvents
 } from './watch-relay.js';
+import { host } from './host.js';
 import { startAdminSocket } from './admin-socket.js';
 import { installShutdown } from './shutdown.js';
 import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from './media.js';
@@ -74,6 +75,9 @@ const ORIGIN = process.env.ORIGIN || 'http://localhost:8080';
 const BASE_PATH = String(process.env.BASE_PATH || '').trim().replace(/\/+$/, '');
 const APP_BASE = BASE_PATH && !BASE_PATH.startsWith('/') ? '/' + BASE_PATH : BASE_PATH;
 const APP_ORIGIN = ORIGIN.replace(/\/+$/, '') + APP_BASE;
+// Where the API itself answers, when that is not the app's own origin (the Supabase port: the app on
+// GitHub Pages, the API in an edge function). Addresses other services call are built from it.
+const API_ORIGIN = String(process.env.API_PUBLIC_URL || '').trim().replace(/\/+$/, '') || APP_ORIGIN;
 const RP_NAME = process.env.RP_NAME || 'openGym';
 // Admin dashboard (issue): admins are matched by uid (or the admin flag FIRST_USER_ADMIN sets);
 // INVITE_ONLY gates new signups behind a code the admin generates. Off by default, so a fresh
@@ -196,12 +200,17 @@ function loadDb() {
     }
   }
 }
-let db = loadDb();
-db.users = db.users || [];
-db.creds = db.creds || [];
-db.subs = db.subs || [];
-db.invites = db.invites || [];
-db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+let db;
+function openDb() {
+  db = loadDb();
+  db.users = db.users || [];
+  db.creds = db.creds || [];
+  db.subs = db.subs || [];
+  db.invites = db.invites || [];
+  db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+}
+openDb();
+host.onReload(dbFile, openDb);
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
 // One owner per instance, any number of admins. Admins run the place day to day (users, invites,
 // the Coach); the owner is the one admin the others cannot act on: only the owner appoints or
@@ -351,12 +360,21 @@ if (Array.isArray(db.subs)) {
 // older client) still gets everything, as before. A resting device with no subscription of its
 // own gets nothing: the phone in the bag must not ring for a rest timed on the desktop. The
 // client re-sends its subscription with its id on every boot, so an id that changed heals there.
-async function sendPush(userId, payload, deviceId) {
+function sendPush(userId, payload, deviceId) { return host.after(() => deliverPush(userId, payload, deviceId)); }
+const postPush = host.edge
+  // No agent, no socket: the signed, encrypted request goes out with the runtime's fetch.
+  ? async (sub, body) => {
+    const d = webpush.generateRequestDetails(sub, body, { urgency: 'high' });
+    const r = await fetch(d.endpoint, { method: d.method, headers: d.headers, body: d.body, redirect: 'manual', signal: AbortSignal.timeout(PUSH_TIMEOUT_MS) });
+    if (r.status < 200 || r.status > 299) throw Object.assign(new Error('push refused'), { statusCode: r.status, body: (await r.text()).slice(0, 300) });
+  }
+  : (sub, body) => webpush.sendNotification(sub, body, { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT });
+async function deliverPush(userId, payload, deviceId) {
   let subs = db.subs.filter(s => s.userId === userId);
   if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
   if (!subs.length) return;
   const body = JSON.stringify(payload);
-  let dirty = false;
+  const dead = [];
   let next = 0;
   const worker = async () => {
     while (next < subs.length) {
@@ -366,7 +384,7 @@ async function sendPush(userId, payload, deviceId) {
       const bad = pushEndpointError(sub.endpoint);
       if (bad) {
         console.error('push endpoint refused', userId, bad);
-        db.subs = db.subs.filter(s => s.endpoint !== sub.endpoint); dirty = true;
+        dead.push(sub.endpoint);
         continue;
       }
       // urgency 'high' is the one lever we have over delivery speed — iOS/Android throttle
@@ -375,8 +393,7 @@ async function sendPush(userId, payload, deviceId) {
       // rather than risking it being dropped for the sake of shaving off latency that TTL doesn't
       // actually control anyway.
       try {
-        await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body,
-          { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT });
+        await postPush({ endpoint: sub.endpoint, keys: sub.keys }, body);
       } catch (e) {
         console.error('push send failed', userId, e.statusCode, e.body || e.message);
         // 404/410: the push service says the subscription is gone. 403: it refuses our VAPID
@@ -384,7 +401,7 @@ async function sendPush(userId, payload, deviceId) {
         // regenerated). Neither will ever deliver again; keeping them only hides the fact from the
         // Settings toggle, which reads the browser's side. The client re-subscribes on its next boot.
         if (e.statusCode === 404 || e.statusCode === 410 || e.statusCode === 403) {
-          db.subs = db.subs.filter(s => s.endpoint !== sub.endpoint); dirty = true;
+          dead.push(sub.endpoint);
         }
       }
     }
@@ -396,7 +413,10 @@ async function sendPush(userId, payload, deviceId) {
   // unhandled rejection and take the process down. The row is already gone from db.subs in
   // memory, so only the copy on disk lags: the next saveDb() that succeeds, from any route,
   // writes it out, and a restart re-reads the old file and prunes it again on the next send.
-  if (dirty) { try { saveDb(); } catch (e) { console.error('push: could not save db.json', e.message); } }
+  if (dead.length) await host.tx(() => {
+    db.subs = db.subs.filter(s => !dead.includes(s.endpoint));
+    try { saveDb(); } catch (e) { console.error('push: could not save db.json', e.message); }
+  });
 }
 
 // Rest-timer alerts: client schedules on start/extend, cancels on skip or on-screen completion —
@@ -405,7 +425,7 @@ async function sendPush(userId, payload, deviceId) {
 // each carry their own, so the tab's on-screen completion (which cancels) cannot silence the
 // phone's alert. A client that sends no device id gets the old account-wide behaviour.
 // In memory only — an API restart drops whatever is pending.
-const restTimers = new Map(); // `${userId}:${deviceId}` -> Timeout
+const restTimers = host.map('rest-timers'); // `${userId}:${deviceId}` -> Timeout (edge: what is owed, and when)
 const restKey = (userId, deviceId) => `${userId}:${deviceId || ''}`;
 // A browser holds one device id, so a person has a timer or two pending, never more than the
 // devices they train with. Each request with a new id used to leave another hour-long timer (and
@@ -414,12 +434,15 @@ const MAX_REST_TIMERS_PER_USER = 5;
 function scheduleRestTimer(userId, deviceId, sec, lang, next = null) {
   const k = restKey(userId, deviceId);
   const t = restTimers.get(k);
-  if (t) clearTimeout(t);
+  if (t && !host.edge) clearTimeout(t);
   restTimers.delete(k);                     // re-inserted below, so the map stays oldest first
   const mine = [...restTimers.keys()].filter(x => x.startsWith(userId + ':'));
   for (const old of mine.slice(0, Math.max(0, mine.length - MAX_REST_TIMERS_PER_USER + 1))) {
-    clearTimeout(restTimers.get(old)); restTimers.delete(old);
+    if (!host.edge) clearTimeout(restTimers.get(old));
+    restTimers.delete(old);
   }
+  // No timer outlives an isolate: the due time is stored, and the tick sends what is due.
+  if (host.edge) { restTimers.set(k, { at: Date.now() + sec * 1000, userId, deviceId, lang, next }); return; }
   restTimers.set(k, setTimeout(() => {
     restTimers.delete(k);
     sendPush(userId, restTimerPush(lang, next), deviceId);
@@ -428,8 +451,18 @@ function scheduleRestTimer(userId, deviceId, sec, lang, next = null) {
 function cancelRestTimer(userId, deviceId) {
   // no device id: an older client — clear everything the account has pending, as it always did
   for (const [k, t] of restTimers) {
-    if (deviceId ? k === restKey(userId, deviceId) : k.startsWith(userId + ':')) { clearTimeout(t); restTimers.delete(k); }
+    if (deviceId ? k === restKey(userId, deviceId) : k.startsWith(userId + ':')) { if (!host.edge) clearTimeout(t); restTimers.delete(k); }
   }
+}
+if (host.edge) {
+  host.every(1000, () => {
+    for (const [k, v] of restTimers) {
+      if (v.at > Date.now()) continue;
+      restTimers.delete(k);
+      if (Date.now() - v.at < 60000) sendPush(v.userId, restTimerPush(v.lang, v.next), v.deviceId);
+    }
+  });
+  host.wakeAt(() => Math.min(Infinity, ...[...restTimers.values()].map(v => v.at)));
 }
 // A device id is what the browser made up for itself (lib/push.js): one short token per browser
 // profile, nothing identifying. Anything else is treated as absent.
@@ -482,6 +515,7 @@ const STATE_CACHE_MAX = 64;
 // it, as they do REMINDER_TICK_MS.
 const STATE_CACHE_TTL_MS = Math.max(50, +(process.env.STATE_CACHE_TTL_MS || 600000) || 600000);
 const stateCache = new Map(); // uid -> { mtimeMs, size, hitAt, S }
+host.onReload(path.join(DATA, 'state-'), () => stateCache.clear());
 function readStateCached(uid) {
   let st;
   try { st = fs.statSync(stateFile(uid)); } catch { stateCache.delete(uid); return null; }
@@ -617,7 +651,7 @@ function nudgeTick(user, S, now) {
 // handful of accounts with multi-megabyte states stalled the instance for everyone. A summary is
 // a few bytes, so there is one for every user, and a full read happens only while one of that
 // user's windows is open and something could still be sent.
-const stateSummaries = new Map(); // uid -> { mtimeMs, size, rem, consent, settled }
+const stateSummaries = host.map('state-summaries', { loose: true }); // uid -> { mtimeMs, size, rem, consent, settled }
 function stateSummary(uid) {
   let st;
   try { st = fs.statSync(stateFile(uid)); } catch { stateSummaries.delete(uid); return null; }
@@ -664,7 +698,7 @@ function wrappedTick(user, sum, year) {
   saveDb();
   sendPush(user.id, wrappedPush(sum.wrapped.lang, year));
 }
-setInterval(() => {
+host.every(REMINDER_TICK_MS, () => {
   // Server time, read through Date.now() so the tests' clock moves it too.
   const wrappedYear = wrappedPushYear(new Date(Date.now()));
   for (const user of db.users) {
@@ -705,7 +739,7 @@ setInterval(() => {
   }
 // Checked every 10s (not 60s) — ticks aren't aligned to the top of the minute, so a 60s
 // interval could sit on your target minute for up to 59s before noticing. 10s caps that at ~9s.
-}, REMINDER_TICK_MS).unref();
+});
 
 /* ---------- sessions (signed cookie) ---------- */
 function sign(payload) {
@@ -928,7 +962,7 @@ function csrfOk(req, key) {
 // POST /api/device-link/options hands to anyone holding a code finished a *sign-up* instead: a
 // passkey on the owner's profile and a session for it, without using the code up, as often as
 // wanted, and past "sign out everywhere".
-const challenges = new Map(); // cid -> {kind, challenge, name?, uid?, exp}
+const challenges = host.map('challenges'); // cid -> {kind, challenge, name?, uid?, exp}
 // POST /api/login/options is anonymous and unthrottled, and every call leaves a challenge here
 // for five minutes, so the Map has a ceiling: past it the oldest goes. A ceremony takes seconds,
 // so only a flood far beyond any real sign-in traffic reaches back far enough to cost one.
@@ -945,13 +979,13 @@ function takeChallenge(cid) {
   if (!c || c.exp < Date.now()) return null;
   return c;
 }
-setInterval(() => { for (const [k, v] of challenges) if (v.exp < Date.now()) challenges.delete(k); }, 60000).unref();
+host.every(60000, () => { for (const [k, v] of challenges) if (v.exp < Date.now()) challenges.delete(k); });
 
 // ---------- device pairing (mobile app "connect to my server", no WebAuthn ceremony) ----------
 // A passkey ceremony can't run inside the app's WebView (its origin never matches RP_ID), so the
 // app authenticates by redeeming a short code minted from an already signed-in browser tab —
 // same 5-min-TTL/one-shot shape as the WebAuthn challenge store above.
-const pairings = new Map(); // code -> {uid, exp}
+const pairings = host.map('pairings'); // code -> {uid, exp}
 const PAIR_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I — read off a screen
 function makePairCode() {
   let code;
@@ -960,12 +994,12 @@ function makePairCode() {
   } while (pairings.has(code));
   return code;
 }
-setInterval(() => { for (const [k, v] of pairings) if (v.exp < Date.now()) pairings.delete(k); }, 60000).unref();
+host.every(60000, () => { for (const [k, v] of pairings) if (v.exp < Date.now()) pairings.delete(k); });
 
 /* ---------- the watch relay (watch-relay.js, docs/ZEPP_OS.md) ---------- */
 // Pairing codes for watches, in memory like the phone's: hashed, one per profile, ten minutes.
-const watchCodes = new Map();
-setInterval(() => { const now = Date.now(); for (const [k, v] of watchCodes) if (v.exp <= now) watchCodes.delete(k); }, 60000).unref();
+const watchCodes = host.map('watch-codes');
+host.every(60000, () => { const now = Date.now(); for (const [k, v] of watchCodes) if (v.exp <= now) watchCodes.delete(k); });
 const readBox = uid => { try { return boxOf(JSON.parse(fs.readFileSync(watchFile(uid), 'utf8'))); } catch { return boxOf(null); } };
 const writeBox = (uid, box) => durableWrite(watchFile(uid), JSON.stringify(box), 0o600);
 // The watch link a request carries (`Authorization: Bearer ogw_…`), or null. Never a session: an
@@ -1072,7 +1106,7 @@ const b64uToBuf = s => Buffer.from(s, 'base64url');
 /* ---------- live presence (in-memory) ---------- */
 // Clients heartbeat /api/activity while a workout is on screen; the admin dashboard reads who's
 // live. Purely ephemeral — never persisted. Expires shortly after the last ping.
-const presence = new Map();               // uid -> { name, exIdx, exTotal, setsDone, setsTotal, startedAt, updatedAt, hiddenAt? }
+const presence = host.map('presence', { loose: true });               // uid -> { name, exIdx, exTotal, setsDone, setsTotal, startedAt, updatedAt, hiddenAt? }
 const PRESENCE_TTL = 70000;               // ~3.5× the 20s client heartbeat
 // A "left" signal with reason `hidden` (the workout page went to the background) marks the row
 // away at that moment instead of dropping it. A phone locked between sets keeps the page running
@@ -1093,7 +1127,7 @@ function livePresence(uid) {
   const { hiddenAt: _away, ...live } = p;   // the mark is bookkeeping; the dashboard gets the row it always did
   return live;
 }
-setInterval(() => { const now = Date.now(); for (const [k, v] of presence) if (!presenceListed(v, now)) presence.delete(k); }, 30000).unref();
+host.every(30000, () => { const now = Date.now(); for (const [k, v] of presence) if (!presenceListed(v, now)) presence.delete(k); });
 
 /* ---------- audit log ---------- */
 // Who signed in, who tried and failed, and what an admin changed. One JSON object per line in
@@ -1188,7 +1222,8 @@ function audit(req, ev, f = {}) {
 }
 if (AUDIT_ON) {
   compactAudit();                                // prune on boot, seed auditSeq/auditCount
-  setInterval(compactAudit, 3600000).unref();    // honour AUDIT_DAYS on an idle instance too
+  host.onReload(auditFile, () => { for (const r of auditLines()) if (+r.id > auditSeq) auditSeq = +r.id; });
+  host.every(3600000, compactAudit);    // honour AUDIT_DAYS on an idle instance too
 }
 
 /* ---------- sign-in throttle ---------- */
@@ -1229,14 +1264,15 @@ if (AUDIT_ON) {
 // the real one on; a second proxy in front of it may not). Then the per-address counts act for
 // the whole instance: one client can pause *password* sign-in for everybody for a while, and the
 // per-name pause is what still protects each password.
-const AUTH_BURST = createWindow({ max: 60, windowMs: 60000 });
-const ADDR_FAILS = createBackoff({ free: 20, baseMs: 30000, maxMs: 15 * 60000, forgetMs: 3600000 });
+const AUTH_BURST = createWindow({ name: 'auth-burst', max: 60, windowMs: 60000 });
+const ADDR_FAILS = createBackoff({ name: 'addr-fails', free: 20, baseMs: 30000, maxMs: 15 * 60000, forgetMs: 3600000 });
 const ACCOUNT_FAILS = createBackoff({
+  name: 'account-fails',
   free: 5, baseMs: 60000, maxMs: 3600000, forgetMs: 24 * 3600000,
   // At most one per profile with a password, so this cannot grow without bound.
   keep: k => k.startsWith('acct:') && hasPassword(db.users.find(u => u.id === k.slice(5)))
 });
-setInterval(() => { AUTH_BURST.sweep(); ADDR_FAILS.sweep(); ACCOUNT_FAILS.sweep(); }, 60000).unref();
+host.every(60000, () => { AUTH_BURST.sweep(); ADDR_FAILS.sweep(); ACCOUNT_FAILS.sweep(); });
 
 // Route -> the kind of failure it can count. Every route listed here also spends the burst
 // budget; `null` spends only that.
@@ -1306,9 +1342,9 @@ function strikeAddress(req, kind) {
 // thousand junk requests (no Origin needed: these routes are CSRF-exempt) pushed every sign-in,
 // admin action and deletion out of it in seconds. Nobody is refused anything here: what is
 // dropped is a row that says the same thing as the ten before it.
-const FAIL_AUDIT = createWindow({ max: 10, windowMs: 60000 });
-const FAIL_AUDIT_ALL = createWindow({ max: 120, windowMs: 60000 });
-setInterval(() => { FAIL_AUDIT.sweep(); FAIL_AUDIT_ALL.sweep(); }, 60000).unref();
+const FAIL_AUDIT = createWindow({ name: 'fail-audit', max: 10, windowMs: 60000 });
+const FAIL_AUDIT_ALL = createWindow({ name: 'fail-audit-all', max: 120, windowMs: 60000 });
+host.every(60000, () => { FAIL_AUDIT.sweep(); FAIL_AUDIT_ALL.sweep(); });
 function auditFail(req, ev, f) {
   if (FAIL_AUDIT.take(ev + '|' + limitAddress(req)) || FAIL_AUDIT_ALL.take(ev)) return;
   audit(req, ev, f);
@@ -1323,9 +1359,9 @@ const MCP_ON = /^(1|true|yes|on)$/i.test(process.env.MCP || '');
 // before the profile's devices notice it; a refused token is not counted against an address,
 // since 256 random bits are nothing to guess, and the MCP container sends every client's request
 // from one address (only the audit of failures is throttled, auditFail).
-const TOKEN_READS = createWindow({ max: Math.max(1, +(process.env.TOKEN_READS_PER_MIN || 120) || 120), windowMs: 60000 });
-const TOKEN_WRITES = createWindow({ max: Math.max(1, +(process.env.TOKEN_WRITES_PER_HOUR || 60) || 60), windowMs: 3600000 });
-setInterval(() => { TOKEN_READS.sweep(); TOKEN_WRITES.sweep(); }, 60000).unref();
+const TOKEN_READS = createWindow({ name: 'token-reads', max: Math.max(1, +(process.env.TOKEN_READS_PER_MIN || 120) || 120), windowMs: 60000 });
+const TOKEN_WRITES = createWindow({ name: 'token-writes', max: Math.max(1, +(process.env.TOKEN_WRITES_PER_HOUR || 60) || 60), windowMs: 3600000 });
+host.every(60000, () => { TOKEN_READS.sweep(); TOKEN_WRITES.sweep(); });
 const tokenActor = row => ({ kind: 'token', id: row.id, name: row.name });
 function logToken(uid, ev, row) {
   try { shareLog.append(uid, { ev, actor: { kind: 'self', id: uid, name: '' }, peer: tokenActor(row), msg: Object.entries(row.scopes || {}).filter(([, v]) => v !== 'off').map(([k, v]) => k + ':' + v).join(' ') }); }
@@ -1371,7 +1407,7 @@ function tokenAuth(req, res) {
 // show the address again. A new address ends the old one; "Turn off" ends it.
 const CAL_KEY = (() => { try { return deriveKey(SECRET); } catch { return null; } })();
 const calRow = uid => (db.apiTokens || []).find(r => r && r.userId === uid && r.kind === 'calendar' && !(r.exp && r.exp <= Date.now())) || null;
-const calUrl = token => APP_ORIGIN + '/api/calendar/' + token + '.ics';
+const calUrl = token => API_ORIGIN + '/api/calendar/' + token + '.ics';
 function calView(user) {
   const r = calRow(user.id);
   if (!r || r.sv !== (user.sv || 0)) return { on: false };
@@ -2222,21 +2258,21 @@ try { MEDIA.cleanTmp(); } catch (e) { console.error('media: boot cleanup failed'
 // Per profile, not per address: every upload is signed in, and behind a proxy one address can be
 // a whole household. The hourly budget is generous (an import of a backup re-uploads everything
 // at once); the two-in-flight cap in media.js is what keeps one phone from holding many sockets.
-const MEDIA_BURST = createWindow({ max: MEDIA_LIMITS.uploadsPerHour, windowMs: 3600000 });
+const MEDIA_BURST = createWindow({ name: 'media-burst', max: MEDIA_LIMITS.uploadsPerHour, windowMs: 3600000 });
 // Deleting everything unreferenced is what "Reset everything" does; ten an hour is plenty.
-const MEDIA_SWEEPS = createWindow({ max: 10, windowMs: 3600000 });
+const MEDIA_SWEEPS = createWindow({ name: 'media-sweeps', max: 10, windowMs: 3600000 });
 // Uid -> until when its throttle has already been recorded, so a client hammering a closed
 // window writes one audit line per window, not one per request.
 const mediaThrottleNoted = new Map();
-setInterval(() => {
+host.every(600000, () => {
   MEDIA_BURST.sweep(); MEDIA_SWEEPS.sweep();
   for (const [k, until] of mediaThrottleNoted) if (until < Date.now()) mediaThrottleNoted.delete(k);
-}, 600000).unref();
+});
 // Every one of these makes the server send pushes, one per subscription of the account. A
 // person taps "send test" a few times and starts a rest after each set; a loop does neither.
-const PUSH_TESTS = createWindow({ max: 10, windowMs: 600000 });
-const REST_TIMER_SETS = createWindow({ max: 60, windowMs: 60000 });
-setInterval(() => { PUSH_TESTS.sweep(); REST_TIMER_SETS.sweep(); }, 600000).unref();
+const PUSH_TESTS = createWindow({ name: 'push-tests', max: 10, windowMs: 600000 });
+const REST_TIMER_SETS = createWindow({ name: 'rest-timer-sets', max: 60, windowMs: 60000 });
+host.every(600000, () => { PUSH_TESTS.sweep(); REST_TIMER_SETS.sweep(); });
 function pushThrottled(res, win, user) {
   const wait = win.take(user.id);
   if (!wait) return false;
@@ -2263,8 +2299,8 @@ function mediaSweepAll() {
   } catch (e) { console.error('media: sweep failed', e); }
 }
 if (MEDIA_ON) {
-  setInterval(mediaSweepAll, 3600000).unref();
-  setTimeout(mediaSweepAll, 5 * 60000).unref();
+  host.every(3600000, mediaSweepAll);
+  if (!host.edge) setTimeout(mediaSweepAll, 5 * 60000).unref();
 }
 
 // A stored file, streamed. The headers are the point: the bytes were chosen by a user, so the
@@ -2274,10 +2310,12 @@ if (MEDIA_ON) {
 // keeps a copy out of the HTTP cache — the app's own media store is the only client cache, and
 // an HTTP-cache copy would outlive the sign-out purge. No Range and no ETag: nothing asks.
 async function sendMediaFile(res, f, hash) {
-  let fd;
-  try { fd = fs.openSync(f.path, 'r'); }
-  catch { throw new MediaError(404, 'media-missing'); }   // swept between the lookup and here
-  const size = fs.fstatSync(fd).size;
+  let fd = null;
+  if (!host.edge) {
+    try { fd = fs.openSync(f.path, 'r'); }
+    catch { throw new MediaError(404, 'media-missing'); }   // swept between the lookup and here
+  }
+  const size = host.edge ? f.size : fs.fstatSync(fd).size;
   res.writeHead(200, {
     'Content-Type': f.mime,
     'Content-Length': String(size),
@@ -2291,6 +2329,7 @@ async function sendMediaFile(res, f, hash) {
     // CORS-safelisted already, this only spells it out for older WebViews.
     'Access-Control-Expose-Headers': 'Content-Length'
   });
+  if (host.edge) return res.sendObject(f.path);   // streamed out of Supabase Storage
   try { await pipeline(fs.createReadStream(null, { fd }), res); }
   catch { res.destroy(); }   // the client went away mid-download; nothing left to answer
 }
@@ -2364,7 +2403,7 @@ const library = libraryRoutes({
 });
 if (LIBRARY.on) {
   const sweepShared = () => { try { const r = libStore.sweep({ graceDays: LIBRARY.graceDays }); if (r.removed) console.log(`library: swept ${r.removed} unshared file(s)`); } catch (e) { console.error('library: sweep failed', e.message); } };
-  setInterval(sweepShared, 3600000).unref();
+  host.every(3600000, sweepShared);
 }
 
 /* ---------- routes ---------- */
@@ -2415,8 +2454,8 @@ const trainerApi = trainerRoutes({
 });
 // OIDC (#130): its own burst budget per address, and wrong states, tokens or codes count
 // toward the same address pause the other sign-in routes use.
-const OIDC_BURST = createWindow({ max: 30, windowMs: 60000 });
-setInterval(() => OIDC_BURST.sweep(), 60000).unref();
+const OIDC_BURST = createWindow({ name: 'oidc-burst', max: 30, windowMs: 60000 });
+host.every(60000, () => OIDC_BURST.sweep());
 if (OIDC.enabled) {
   oidcApi = oidcRoutes({
     cfg: OIDC, provider: createProvider(OIDC), secure: !!SECURE,
@@ -2438,14 +2477,14 @@ const oidcOnlyRefused = (res, user) => {
 };
 const OIDC_ONLY_SIGNUPS = new Set(['POST /api/register/options', 'POST /api/register/verify', 'POST /api/register/password']);
 // Offers to stay with a trainer privately run out after 30 days even if nobody opens the app.
-if (TRAINERS) { const offerSweep = setInterval(() => { try { org.expireOffers(); } catch (e) { console.error('org offers', e.message); } }, 3600000); offerSweep.unref?.(); }
+if (TRAINERS) { host.every(3600000, () => { try { org.expireOffers(); } catch (e) { console.error('org offers', e.message); } }); }
 
 /* ---------- the MCP connector's OAuth (oauth.js) ---------- */
-const OAUTH_ORIGIN = APP_ORIGIN;
+const OAUTH_ORIGIN = API_ORIGIN;
 // The address people paste into Claude or ChatGPT; a `resource` parameter has to name it.
 const MCP_RESOURCE = OAUTH_ORIGIN + '/mcp';
-const oauthPending = new Map();
-const oauthCodes = new Map();
+const oauthPending = host.map('oauth-pending');
+const oauthCodes = host.map('oauth-codes');
 // A form body, the way RFC 6749 sends the token request (JSON taken too), at most 16 KB.
 function readForm(req) {
   return new Promise((resolve, reject) => {
@@ -2468,8 +2507,8 @@ const CIMD_LOOKUP = outboundLookup();
 // Registering a client and starting a sign-in need no session: a budget per address, so nobody
 // can rewrite db.json in a loop, push a real person's waiting sign-in out of the 1000 kept, or
 // have the server fetch one client metadata document after another.
-const OAUTH_ANON = createWindow({ max: Math.max(1, +(process.env.OAUTH_ANON_PER_MIN || 30) || 30), windowMs: 60000 });
-setInterval(() => OAUTH_ANON.sweep(), 60000).unref();
+const OAUTH_ANON = createWindow({ name: 'oauth-anon', max: Math.max(1, +(process.env.OAUTH_ANON_PER_MIN || 30) || 30), windowMs: 60000 });
+host.every(60000, () => OAUTH_ANON.sweep());
 const oauthBudget = (req, res) => {
   const wait = OAUTH_ANON.take(limitAddress(req));
   if (wait) tooMany(res, wait);
@@ -2515,7 +2554,7 @@ function oauthRoutes() {
         opts.client = c.client;
       }
       const r = oauth.startAuthorize(db, q, oauthPending, Date.now(), opts);
-      if (r.ok) return redirectTo(res, `${OAUTH_ORIGIN}/#/connect/${r.request.id}`);
+      if (r.ok) return redirectTo(res, `${APP_ORIGIN}/#/connect/${r.request.id}`);
       if (r.redirect) return redirectTo(res, r.redirect);
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end('openGym could not start this sign-in: ' + r.error);
@@ -3658,7 +3697,7 @@ const routes = {
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty
   // list (GET) or 404 "off", so the routes exist on every server and the app can tell.
-  ...integrationRoutes({ json, readBody, readSession, hub: integrations, audit, origin: APP_ORIGIN }),
+  ...integrationRoutes({ json, readBody, readSession, hub: integrations, audit, origin: APP_ORIGIN, apiOrigin: API_ORIGIN }),
 
   /* ---------- trainers, gym leads, studios ---------- */
   // trainers/routes.js. Every decision about another profile is permissions.js; with TRAINERS
@@ -3685,6 +3724,7 @@ const routes = {
 // A job that was running when the process died is not coming back; say so rather than leaving
 // a spinner that never resolves.
 coachJobs.recoverOnBoot();
+if (host.edge) host.every(60000, () => coachJobs.recoverOnBoot());
 // A ready proposal is the one Coach event worth a notification. Failures and "nothing to
 // change" stay silent on purpose (FR-38/E4).
 coachJobs.setProposalHook((uid, pending) => {
@@ -3698,7 +3738,7 @@ coachJobs.setProposalHook((uid, pending) => {
 });
 integrations.start();
 startCadence({ users: () => db.users.filter(u => !u.disabled), userNow, skip: uid => !stateSummary(uid)?.consent });
-startWarmup();
+if (!host.edge) startWarmup();
 
 // node's requestTimeout is one number for every route, and it is half an hour (below) for the
 // sake of one: a video uploaded over a slow uplink. Every other request keeps node's old five
@@ -3841,7 +3881,7 @@ server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (rpI
 // socket only this process's user can open (admin-socket.js explains why not by editing db.json).
 // One command: a recovery code for a profile named, or picked by id when several share the name.
 const CLI_REQ = { headers: {}, socket: {} };
-const adminSocket = startAdminSocket({
+const adminSocket = host.edge ? null : startAdminSocket({
   handle: async msg => {
     if (!msg || msg.cmd !== 'recover') return { error: 'unknown command' };
     const id = typeof msg.id === 'string' ? msg.id : null;
@@ -3859,7 +3899,7 @@ const adminSocket = startAdminSocket({
 
 // docker stop, Ctrl+C: finish what is in flight and exit 0 (shutdown.js). The last save is a
 // belt: every change is already on disk, unless a save failed and only memory has it.
-installShutdown({
+if (!host.edge) installShutdown({
   server,
   closers: [
     () => saveDb(),

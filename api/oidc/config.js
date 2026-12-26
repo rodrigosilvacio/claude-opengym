@@ -21,7 +21,7 @@ export function oidcConfig(env, { origin }) {
   if (issuerUrl && !/^https?:$/.test(issuerUrl.protocol)) problems.push('OIDC_ISSUER must be http(s)');
   const scopes = list(String(env.OIDC_SCOPES || 'openid profile email').replace(/\s+/g, ','));
   if (!scopes.includes('openid')) scopes.unshift('openid');
-  const redirectUri = String(env.OIDC_REDIRECT_URI || '').trim() || origin.replace(/\/+$/, '') + '/api/oidc/callback';
+  const redirectUri = String(env.OIDC_REDIRECT_URI || '').trim() || (String(env.API_PUBLIC_URL || '').trim() || origin).replace(/\/+$/, '') + '/api/oidc/callback';
   if (!/\/api\/oidc\/callback$/.test(redirectUri)) problems.push('OIDC_REDIRECT_URI must end in /api/oidc/callback');
   const tokenAuth = /^post$/i.test(env.OIDC_TOKEN_AUTH || '') ? 'post' : 'basic';
   const roleRules = parseRoleMap(env.OIDC_ROLE_MAP);
@@ -42,7 +42,8 @@ export function oidcConfig(env, { origin }) {
     logout: on(env.OIDC_LOGOUT),
     redirectUri,
     // Where a finished sign-in lands: the app's own address, also on a subpath install.
-    appBase: redirectUri.replace(/\/api\/oidc\/callback$/, '') || origin
+    // Set when the app and the API have different addresses (the Supabase port): back to the app.
+    appBase: env.API_PUBLIC_URL ? origin.replace(/\/+$/, '') + String(env.BASE_PATH || '').replace(/\/+$/, '') : redirectUri.replace(/\/api\/oidc\/callback$/, '') || origin
   };
 }
 

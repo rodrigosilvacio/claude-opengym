@@ -11,6 +11,7 @@
  * Payload reference: docs/INTEGRATIONS.md. */
 import http from 'node:http';
 import https from 'node:https';
+import { host } from '../../host.js';
 import { outboundLookup, outboundUrlError } from '../../net-guard.js';
 import { signature, newSecret } from '../crypto.js';
 import { EVENTS } from '../events.js';
@@ -40,6 +41,14 @@ const retryAfterMs = (h, now = Date.now()) => {
 
 /** One POST, by node's own http(s) with the guarded lookup. Answers { status, headers } or throws. */
 export function makeTransport({ allowLan }) {
+  // An edge function has no private network and no agents: a plain fetch, redirects not followed.
+  if (host.edge) return async (url, { body, headers }) => {
+    try {
+      const r = await fetch(url, { method: 'POST', body, headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+      r.body?.cancel().catch(() => {});
+      return { status: r.status, headers: Object.fromEntries(r.headers) };
+    } catch (e) { throw e?.name === 'TimeoutError' ? Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) : e; }
+  };
   const agents = {
     'https:': new https.Agent({ lookup: outboundLookup({ allowLan }), keepAlive: false }),
     'http:': new http.Agent({ lookup: outboundLookup({ allowLan, plain: true }), keepAlive: false }),

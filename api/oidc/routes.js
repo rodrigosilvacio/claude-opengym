@@ -9,6 +9,7 @@
  * The phone app goes through the system browser and comes back on opengym://oidc with a one-time
  * code. The code alone is worth nothing: it is bound to a verifier only the app holds (the same
  * idea as PKCE), so another app grabbing the custom scheme gets nothing it can redeem. */
+import { host } from '../host.js';
 import crypto from 'node:crypto';
 import { verifyIdToken, allowedAlgs, OidcError } from './jwt.js';
 import { decide, accessOf, linkedTo, nameFor } from './accounts.js';
@@ -29,8 +30,8 @@ const sameText = (a, b) => {
 };
 
 // A Map that forgets: entries expire, and it never holds more than MAX_PENDING (oldest go first).
-function pending() {
-  const m = new Map();
+function pending(name) {
+  const m = host.map('oidc-' + name);
   return {
     put(k, v, ttl, now) {
       for (const [key, e] of m) if (e.exp < now) m.delete(key);
@@ -54,9 +55,9 @@ const TOKEN_CODES = new Set(['nonce', 'expired', 'audience', 'issuer', 'signatur
 export function oidcRoutes(d) {
   const { cfg, provider, json, readBody, readSession, sessionOf, audit, auditFail, saveDb, publicUser } = d;
   const now = d.now || Date.now;
-  const flows = pending();
-  const handoffs = pending();
-  const tickets = pending();
+  const flows = pending('flows');
+  const handoffs = pending('handoffs');
+  const tickets = pending('tickets');
   const FLOW_COOKIE = d.secure ? '__Host-gymoidc' : 'gymoidc';
   const flowCookie = v => `${FLOW_COOKIE}=${v}; Path=/; Max-Age=${FLOW_TTL_MS / 1000}; HttpOnly;${d.secure ? ' Secure;' : ''} SameSite=Lax`;
   const clearFlowCookie = `${FLOW_COOKIE}=; Path=/; Max-Age=0; HttpOnly;${d.secure ? ' Secure;' : ''} SameSite=Lax`;

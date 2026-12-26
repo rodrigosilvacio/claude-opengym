@@ -1,6 +1,7 @@
 /* Per-account budgets for the trainer, gym and library routes, in one place (rate-limit.js does
  * the counting). A budget is per profile id, so a whole gym behind one address never shares one.
  * Over budget the route answers 429 with Retry-After and code 'rate-limited'. */
+import { host } from './host.js';
 import { createBackoff, createWindow } from './rate-limit.js';
 
 const H = 3600000;
@@ -29,9 +30,8 @@ export const BUDGETS = {
 
 /** One window per budget. `take(name, key)` is 0 within budget, else the seconds to wait. */
 export function createBudgets({ budgets = BUDGETS, now } = {}) {
-  const wins = Object.fromEntries(Object.entries(budgets).map(([k, b]) => [k, createWindow({ ...b, ...(now ? { now } : {}) })]));
-  const sweep = setInterval(() => { for (const w of Object.values(wins)) w.sweep(); }, 60000);
-  sweep.unref?.();
+  const wins = Object.fromEntries(Object.entries(budgets).map(([k, b]) => [k, createWindow({ name: 'budget-' + k, ...b, ...(now ? { now } : {}) })]));
+  const sweep = host.every(60000, () => { for (const w of Object.values(wins)) w.sweep(); });
   return {
     take(name, key) {
       const w = wins[name];
@@ -44,6 +44,6 @@ export function createBudgets({ budgets = BUDGETS, now } = {}) {
 
 /** Guessing codes: per address and per account, 10 wrong ones free, then a pause that doubles. */
 export const createCodeGuard = ({ now } = {}) => ({
-  addr: createBackoff({ free: 10, baseMs: 60000, maxMs: H, forgetMs: 24 * H, ...(now ? { now } : {}) }),
-  acct: createBackoff({ free: 10, baseMs: 60000, maxMs: H, forgetMs: 24 * H, ...(now ? { now } : {}) })
+  addr: createBackoff({ name: 'code-addr', free: 10, baseMs: 60000, maxMs: H, forgetMs: 24 * H, ...(now ? { now } : {}) }),
+  acct: createBackoff({ name: 'code-acct', free: 10, baseMs: 60000, maxMs: H, forgetMs: 24 * H, ...(now ? { now } : {}) })
 });

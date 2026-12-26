@@ -5,6 +5,7 @@
  * of a cycle (and trivially testable against fakes).
  */
 import { candidatesFor, discoverLocal } from './core/local-discovery.js';
+import { host } from '../host.js';
 import * as cfgStore from './config.js';
 import * as jobs from './jobs.js';
 import { computeCohort } from './cohort.js';
@@ -31,7 +32,8 @@ const hostOf = url => { try { return url ? new URL(url).host : null; } catch { r
 const HTTP_FOR = { off: 503, busy: 409, cap: 429, consent: 403, shared: 409, unprivileged: 503 };
 
 // The one Sign in with ChatGPT in flight (admin only, ten-minute window: chatgpt-plan.js).
-let chatgptPending = null;
+// In a host.map, so on Supabase the isolate that finishes it need not be the one that started it.
+const chatgptSignIn = host.map('coach-chatgpt');
 export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
   /** Every user route starts the same way: signed in, feature on, feature reachable. The class
    *  goes beside the words, as enqueue's refusal sends it: the app shows its own translated line
@@ -415,17 +417,17 @@ export function coachRoutes({ json, readBody, readSession, requireAdmin }) {
       const rec = cfgStore.authFor(cfg, CHATGPT);
       const prev = rec && rec.data ? cfgStore.decrypt(rec.data) : null;
       const s = chatgptPlan.startSignIn({ hostId, clientId: cfg.chatgptClient || prev?.clientId || null, idTokenHint: prev?.idToken || null });
-      chatgptPending = s.pending;
+      chatgptSignIn.set('pending', s.pending);
       json(res, 200, { url: s.url, redirect: chatgptPlan.REDIRECT_URI });
     },
     'POST /api/admin/coach/chatgpt/finish': async (req, res) => {
       if (!requireAdmin(req, res)) return;
       if (!chatgptPlan.on() || !cfgStore.PROVIDERS[CHATGPT]) return json(res, 404, { error: 'not found' });
       const body = await readBody(req);
-      const cb = chatgptPlan.parseCallback(body.callback, chatgptPending);
+      const cb = chatgptPlan.parseCallback(body.callback, chatgptSignIn.get('pending'));
       if (!cb.ok) return json(res, 400, { error: cb.error });
-      const pending = chatgptPending;
-      chatgptPending = null;
+      const pending = chatgptSignIn.get('pending');
+      chatgptSignIn.clear();
       const ex = await chatgptPlan.exchangeCode(fetch, pending, cb.code, cb.clientId).catch(e => ({ ok: false, error: 'could not reach auth.openai.com: ' + e.message }));
       if (!ex.ok) return json(res, 502, { error: ex.error });
       let jwks = null;

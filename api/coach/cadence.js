@@ -9,6 +9,7 @@
  * who trained nothing this week, should hear nothing at all — a notification that exists to
  * report the absence of news is how people turn notifications off.
  */
+import { host } from '../host.js';
 import * as jobs from './jobs.js';
 import * as cfgStore from './config.js';
 import { isDue, reviewedAtOf, retryWaiting } from './core/due.js';
@@ -40,7 +41,7 @@ export const cadenceTarget = cfg => `${cfg.provider}|${hostOf(baseUrlFor(cfg.pro
  * @param {object} deps  { users(): [{id}], userNow(tz): {date,hhmm,weekday}, skip?(uid): bool }
  */
 export function startCadence(deps) {
-  const timer = setInterval(() => {
+  const timer = host.every(TICK_MS, () => {
     if (!cfgStore.isEnabled() || !cfgStore.isConnected()) return;
     const target = cadenceTarget(cfgStore.load());
     for (const user of deps.users()) {
@@ -85,7 +86,6 @@ export function startCadence(deps) {
         else why(user.id, `${e.code}: ${e.message}`);
       }
     }
-  }, TICK_MS);
-  timer.unref();
+  });
   return timer;
 }
